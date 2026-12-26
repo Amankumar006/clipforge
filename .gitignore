@@ -18,8 +18,13 @@ cache/
 *.part
 *.ytdl
 
-# Nested frontend repo (managed in cliping/.git)
-cliping/
+# Frontend build outputs & dependencies
+cliping/node_modules/
+cliping/dist/
+cliping/dist-ssr/
+cliping/*.local
+cliping/.env
+cliping/.env.*
 
 # OS metadata
 .DS_Store

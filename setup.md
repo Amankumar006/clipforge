@@ -8,7 +8,7 @@ This guide covers everything needed to install, configure, run, and connect **Cl
 
 ## Architecture Overview
 
-ClipForge runs as a local, single-user studio made of two repositories (the frontend repo lives inside `cliping/` and is ignored by the backend's `.gitignore`):
+ClipForge runs as a local, single-user studio inside one repository:
 
 | Component | Path | Purpose |
 | --- | --- | --- |
@@ -63,8 +63,8 @@ node --version
 ### Backend
 
 ```bash
-git clone <your-backend-repo-url> clipforge-backend
-cd clipforge-backend
+git clone <your-repo-url> clipforge
+cd clipforge
 
 python3 -m venv .venv
 source .venv/bin/activate
@@ -80,10 +80,7 @@ ls -lh app/assets/face_detection_yunet_2023mar.onnx
 
 ### Frontend
 
-If the frontend is in a separate repo, clone it into `cliping/` inside the backend root (already ignored by `.gitignore`):
-
 ```bash
-git clone <your-frontend-repo-url> cliping
 npm --prefix cliping install
 ```
 
