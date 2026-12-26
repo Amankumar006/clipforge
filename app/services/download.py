@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 from app.config import Settings
 from app.models import SourceMedia
 from app.utils.cache import CacheStore, SAFE_ID_RE
-from app.utils.ffmpeg import probe_duration, run_command, run_ffmpeg, run_json_command
+from app.utils.ffmpeg import probe_duration, resolve_ffmpeg, run_command, run_ffmpeg, run_json_command
 
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -162,8 +162,9 @@ def prepare_source(
         downloaded = _find_downloaded_file(download_dir, prefix)
         if downloaded.suffix.lower() != ".mp4":
             remuxed = download_dir / f"{prefix}.remux.mp4"
+            ffmpeg_bin = resolve_ffmpeg(preferred_path=settings.ffmpeg_path)
             run_ffmpeg(
-                ["ffmpeg", "-y", "-i", str(downloaded), "-c", "copy", str(remuxed)],
+                [ffmpeg_bin, "-y", "-i", str(downloaded), "-c", "copy", str(remuxed)],
                 timeout=settings.ffmpeg_audio_timeout_seconds,
                 error_context="ffmpeg remux",
             )

@@ -31,6 +31,12 @@ def load_dotenv(path: Path) -> None:
                 os.environ.setdefault(key, value)
 
 
+def _parse_bool(value: str | None, default: bool) -> bool:
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path
@@ -40,6 +46,14 @@ class Settings:
     groq_api_key: str = field(default="", repr=False)
     groq_model: str = "openai/gpt-oss-120b"
     whisper_model: str = "whisper-large-v3-turbo"
+    captions_enabled: bool = True
+    ffmpeg_path: str = ""
+    caption_font: str = "Helvetica Neue"
+    caption_font_size: int = 76
+    caption_outline: int = 6
+    caption_margin_v: int = 360
+    caption_min_words: int = 3
+    caption_max_words: int = 5
     segment_seconds: int = 600
     min_chunk_seconds: float = 0.5
     clip_chunk_seconds: float = 600.0
@@ -103,6 +117,9 @@ class Settings:
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
             groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
             whisper_model=os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip(),
+            captions_enabled=_parse_bool(os.getenv("CAPTIONS_ENABLED"), True),
+            ffmpeg_path=os.getenv("FFMPEG_PATH", "").strip(),
+            caption_font=os.getenv("CAPTION_FONT", "Helvetica Neue").strip() or "Helvetica Neue",
             groq_tpm_limit=int(os.getenv("GROQ_TPM_LIMIT", "8000")),
             max_minutes=float(os.getenv("MAX_MINUTES", "60")),
         )

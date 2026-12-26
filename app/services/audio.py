@@ -9,7 +9,7 @@ from pathlib import Path
 from app.config import Settings
 from app.models import AudioChunk
 from app.utils.cache import CacheStore, remove_path
-from app.utils.ffmpeg import probe_duration, run_ffmpeg
+from app.utils.ffmpeg import probe_duration, resolve_ffmpeg, run_ffmpeg
 
 CHUNK_NAME_RE = re.compile(r"^chunk_\d+\.mp3$")
 
@@ -51,9 +51,10 @@ def extract_audio_chunks(source: Path, work_dir: Path, settings: Settings, cache
     segments_csv = tmp_dir / "segments.csv"
 
     try:
+        ffmpeg_bin = resolve_ffmpeg(preferred_path=settings.ffmpeg_path)
         run_ffmpeg(
             [
-                "ffmpeg",
+                ffmpeg_bin,
                 "-y",
                 "-i",
                 str(source),

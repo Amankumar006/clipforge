@@ -73,11 +73,29 @@ class CacheStore:
     def transcript_path(self, work_dir: Path, chunk_stem: str) -> Path:
         return self.transcripts_dir(work_dir) / f"{chunk_stem}.json"
 
-    def load_transcript(self, work_dir: Path, chunk_stem: str) -> dict | None:
+    @staticmethod
+    def has_word_timestamps(payload: dict) -> bool:
+        words = payload.get("words")
+        if not isinstance(words, list):
+            return False
+        if not words:
+            # Empty words list is only valid if there is no spoken segment text either.
+            segments = payload.get("segments")
+            if isinstance(segments, list) and any(
+                isinstance(s, dict) and str(s.get("text", "")).strip() for s in segments
+            ):
+                return False
+            if str(payload.get("text", "")).strip():
+                return False
+        return True
+
+    def load_transcript(self, work_dir: Path, chunk_stem: str, *, require_words: bool = False) -> dict | None:
         data = read_json(self.transcript_path(work_dir, chunk_stem))
-        if isinstance(data, dict) and ("segments" in data or "text" in data):
-            return data
-        return None
+        if not (isinstance(data, dict) and ("segments" in data or "text" in data)):
+            return None
+        if require_words and not self.has_word_timestamps(data):
+            return None
+        return data
 
     def save_transcript(self, work_dir: Path, chunk_stem: str, payload: dict) -> None:
         write_json_atomic(self.transcript_path(work_dir, chunk_stem), payload)

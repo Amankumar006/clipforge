@@ -12,6 +12,7 @@ JobStatus = Literal["queued", "processing", "completed", "failed"]
 
 class JobRequest(BaseModel):
     url: str
+    captions: bool | None = None
 
 
 class ClipOutput(BaseModel):
@@ -59,6 +60,19 @@ class Segment:
     start: float
     end: float
     text: str
+
+
+@dataclass(frozen=True)
+class Word:
+    start: float
+    end: float
+    word: str
+
+
+@dataclass(frozen=True)
+class Transcript:
+    segments: list[Segment]
+    words: list[Word]
 
 
 @dataclass(frozen=True)

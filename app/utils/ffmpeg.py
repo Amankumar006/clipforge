@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -11,12 +13,94 @@ from typing import Any
 
 # Strictly one FFmpeg process at a time across the entire application.
 ffmpeg_lock = threading.Lock()
+_libass_cache: dict[str, bool] = {}
+
+HOMEBREW_FFMPEG_FULL_PATHS = (
+    Path("/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"),
+    Path("/usr/local/opt/ffmpeg-full/bin/ffmpeg"),
+)
 
 ERROR_TAIL_BYTES = 1200
 
 
 class CommandError(RuntimeError):
     """Raised when a subprocess times out or exits with a non-zero status."""
+
+
+def has_libass(ffmpeg_bin: str) -> bool:
+    """Return True if the given ffmpeg binary supports the libass 'ass' filter."""
+    cached = _libass_cache.get(ffmpeg_bin)
+    if cached is not None:
+        return cached
+    try:
+        res = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-filters"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15.0,
+        )
+        ok = res.returncode == 0 and any(
+            len(parts) >= 2 and parts[1] == "ass"
+            for line in res.stdout.splitlines()
+            if (parts := line.split())
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    _libass_cache[ffmpeg_bin] = ok
+    return ok
+
+
+def resolve_ffmpeg(*, preferred_path: str = "", require_libass: bool = False) -> str:
+    """Locate ffmpeg-full (preferred for libass) or a capable ffmpeg binary.
+
+    Raises CommandError with actionable instructions if missing or lacking libass.
+    """
+    candidates: list[str] = []
+    if preferred_path:
+        candidates.append(preferred_path)
+    else:
+        for name in ("ffmpeg-full",):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+        for p in HOMEBREW_FFMPEG_FULL_PATHS:
+            if p.is_file() and os.access(p, os.X_OK):
+                candidates.append(str(p))
+        default_ffmpeg = shutil.which("ffmpeg")
+        if default_ffmpeg:
+            candidates.append(default_ffmpeg)
+
+    # Deduplicate preserving order.
+    deduped = list(dict.fromkeys(candidates))
+    if not deduped:
+        if preferred_path:
+            raise CommandError(f"Configured FFMPEG_PATH not found or not executable: {preferred_path}")
+        raise CommandError(
+            "FFmpeg not found. Install ffmpeg-full (e.g. 'brew install ffmpeg-full') "
+            "or set FFMPEG_PATH in .env."
+        )
+
+    if not require_libass:
+        for candidate in deduped:
+            if Path(candidate).is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        raise CommandError(f"FFmpeg binary is not executable: {deduped[0]}")
+
+    checked: list[str] = []
+    for candidate in deduped:
+        if not (Path(candidate).is_file() and os.access(candidate, os.X_OK)):
+            checked.append(f"{candidate} (missing/not executable)")
+            continue
+        if has_libass(candidate):
+            return candidate
+        checked.append(f"{candidate} (no libass 'ass' filter)")
+
+    raise CommandError(
+        "Burned-in captions require FFmpeg with libass support ('ass' filter). "
+        "Install ffmpeg-full (e.g. 'brew install ffmpeg-full') or set FFMPEG_PATH in .env "
+        f"to a libass-enabled ffmpeg binary. Checked: {', '.join(checked)}"
+    )
 
 
 def _read_tail(file_obj, max_bytes: int = ERROR_TAIL_BYTES) -> str:
@@ -79,10 +163,16 @@ def run_json_command(cmd: list[str], *, timeout: float, error_context: str | Non
     return data
 
 
-def run_ffmpeg(cmd: list[str], *, timeout: float = 600.0, error_context: str = "ffmpeg") -> None:
+def run_ffmpeg(
+    cmd: list[str],
+    *,
+    timeout: float = 600.0,
+    cwd: Path | None = None,
+    error_context: str = "ffmpeg",
+) -> None:
     """Serialize FFmpeg execution so only one FFmpeg process runs at a time."""
     with ffmpeg_lock:
-        run_command(cmd, timeout=timeout, error_context=error_context)
+        run_command(cmd, timeout=timeout, cwd=cwd, error_context=error_context)
 
 
 def probe_duration(path: Path, *, timeout: float = 30.0) -> float:

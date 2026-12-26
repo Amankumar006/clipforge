@@ -161,7 +161,7 @@ class GroqClient:
         url: str,
         *,
         json_body: dict[str, Any] | None = None,
-        data: dict[str, str] | None = None,
+        data: dict[str, Any] | None = None,
         file_path: Path | None = None,
         timeout: float | None = None,
         on_status: StatusCallback | None = None,
@@ -221,10 +221,22 @@ class GroqClient:
 
         raise GroqAPIError("Groq rate limit: try again later")
 
-    def transcribe_chunk(self, chunk_path: Path, *, on_status: StatusCallback | None = None) -> dict[str, Any]:
+    def transcribe_chunk(
+        self,
+        chunk_path: Path,
+        *,
+        include_words: bool = True,
+        on_status: StatusCallback | None = None,
+    ) -> dict[str, Any]:
+        granularities = ["segment", "word"] if include_words else ["segment"]
+        form_fields: dict[str, Any] = {
+            "model": self.settings.whisper_model,
+            "response_format": "verbose_json",
+            "timestamp_granularities[]": granularities,
+        }
         payload = self._post_with_retry(
             TRANSCRIPTIONS_URL,
-            data={"model": self.settings.whisper_model, "response_format": "verbose_json"},
+            data=form_fields,
             file_path=chunk_path,
             timeout=self.settings.groq_timeout_seconds,
             on_status=on_status,

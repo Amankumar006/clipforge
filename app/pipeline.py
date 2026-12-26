@@ -13,8 +13,9 @@ from app.services.audio import extract_audio_chunks
 from app.services.download import prepare_source
 from app.services.render import render_clips
 from app.services.select import pick_clips
-from app.services.transcribe import load_full_cached_segments, transcribe_chunks
+from app.services.transcribe import load_full_cached_transcript, transcribe_chunks
 from app.utils.cache import CacheStore
+from app.utils.ffmpeg import resolve_ffmpeg
 from app.utils.groq_client import GroqClient
 
 T = TypeVar("T")
@@ -47,9 +48,11 @@ def run_pipeline(
     store: JobStore,
     cache: CacheStore,
     groq: GroqClient,
+    captions_enabled: bool | None = None,
     stage_timings: dict[str, float] | None = None,
 ) -> None:
     """Execute download -> audio -> transcribe -> select -> render with cleanup."""
+    use_captions = settings.captions_enabled if captions_enabled is None else captions_enabled
     job_folder = settings.jobs_dir / job_id
     source: SourceMedia | None = None
     transcription_done = False
@@ -63,6 +66,8 @@ def run_pipeline(
     try:
         store.set_processing(job_id)
         groq.require_api_key()
+        # Fail fast if captions are enabled and FFmpeg lacks libass support.
+        resolve_ffmpeg(preferred_path=settings.ffmpeg_path, require_libass=use_captions)
         job_folder.mkdir(parents=True, exist_ok=True)
 
         source = _timed_stage(
@@ -73,10 +78,11 @@ def run_pipeline(
             lambda: prepare_source(url, job_folder, settings, cache, on_stage=on_stage),
         )
 
-        # Skip FFmpeg audio extraction altogether when all transcripts are already cached.
-        cached_segments = load_full_cached_segments(source.work_dir, cache)
-        if cached_segments is not None:
-            segments = cached_segments
+        # Skip FFmpeg audio extraction altogether when all transcripts are already cached
+        # (and contain word timestamps if captions are enabled).
+        cached_transcript = load_full_cached_transcript(source.work_dir, cache, require_words=use_captions)
+        if cached_transcript is not None:
+            transcript = cached_transcript
             transcription_done = True
             if stage_timings is not None:
                 stage_timings["Extracting audio chunks"] = 0.0
@@ -90,7 +96,7 @@ def run_pipeline(
                 stage_timings,
                 lambda: extract_audio_chunks(source.path, source.work_dir, settings, cache),
             )
-            segments = _timed_stage(
+            transcript = _timed_stage(
                 job_id,
                 "Transcribing audio chunks",
                 store,
@@ -101,6 +107,7 @@ def run_pipeline(
                     settings,
                     cache,
                     groq,
+                    require_words=use_captions,
                     on_stage=on_stage,
                     on_status=on_status,
                 ),
@@ -108,7 +115,7 @@ def run_pipeline(
             transcription_done = True
             cache.cleanup_chunks(source.work_dir)
 
-        if not segments:
+        if not transcript.segments:
             raise RuntimeError("No speech found in the transcript.")
 
         picks = _timed_stage(
@@ -118,7 +125,7 @@ def run_pipeline(
             stage_timings,
             lambda: pick_clips(
                 job_id,
-                segments,
+                transcript.segments,
                 source.duration,
                 job_folder / "candidates.json",
                 settings,
@@ -141,6 +148,8 @@ def run_pipeline(
                 job_folder,
                 job_id,
                 settings,
+                words=transcript.words,
+                captions_enabled=use_captions,
                 on_stage=on_stage,
                 on_clip=lambda clip: store.append_clip(job_id, clip),
             ),

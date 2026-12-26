@@ -1,11 +1,11 @@
-"""Chunked Groq Whisper transcription with real chunk offsets and settings-scoped caching."""
+"""Chunked Groq Whisper transcription with word timestamps, real offsets, and caching."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
 
 from app.config import Settings
-from app.models import AudioChunk, Segment
+from app.models import AudioChunk, Segment, Transcript, Word
 from app.utils.cache import CacheStore, read_json, write_json_atomic
 from app.utils.groq_client import GroqClient, StatusCallback
 
@@ -45,19 +45,47 @@ def segments_from_payload(payload: dict, offset: float, end_time: float) -> list
     return segments
 
 
-def load_full_cached_segments(work_dir: Path, cache: CacheStore) -> list[Segment] | None:
-    """Return full transcript from cache without touching audio chunks, if complete."""
+def words_from_payload(payload: dict, offset: float) -> list[Word]:
+    words: list[Word] = []
+    raw_words = payload.get("words")
+    if not isinstance(raw_words, list):
+        return words
+    for item in raw_words:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("word", "")).strip()
+        if not text:
+            continue
+        try:
+            start = round(offset + float(item["start"]), 3)
+            end = round(offset + float(item["end"]), 3)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end < start:
+            end = start
+        words.append(Word(start=start, end=end, word=text))
+    return words
+
+
+def load_full_cached_transcript(
+    work_dir: Path,
+    cache: CacheStore,
+    *,
+    require_words: bool = False,
+) -> Transcript | None:
+    """Return cached transcript without touching audio chunks if all chunks satisfy requirements."""
     manifest = read_json(_manifest_path(work_dir, cache))
     if not isinstance(manifest, list) or not manifest:
         return None
     segments: list[Segment] = []
+    words: list[Word] = []
     for entry in manifest:
         if not isinstance(entry, dict):
             return None
         stem = str(entry.get("stem", ""))
         if not stem:
             return None
-        payload = cache.load_transcript(work_dir, stem)
+        payload = cache.load_transcript(work_dir, stem, require_words=require_words)
         if payload is None:
             return None
         try:
@@ -66,7 +94,8 @@ def load_full_cached_segments(work_dir: Path, cache: CacheStore) -> list[Segment
         except (KeyError, TypeError, ValueError):
             return None
         segments.extend(segments_from_payload(payload, offset, end_time))
-    return segments
+        words.extend(words_from_payload(payload, offset))
+    return Transcript(segments=segments, words=words)
 
 
 def transcribe_chunks(
@@ -76,10 +105,14 @@ def transcribe_chunks(
     cache: CacheStore,
     groq: GroqClient,
     *,
+    require_words: bool = True,
     on_stage: Callable[[str], None] | None = None,
     on_status: StatusCallback | None = None,
-) -> list[Segment]:
-    """Transcribe each non-trivial MP3 chunk on Groq and apply real start offsets."""
+) -> Transcript:
+    """Transcribe each chunk on Groq (with word timestamps) and apply real start offsets.
+
+    Automatically re-transcribes any cached chunk that only has segments when require_words=True.
+    """
     valid_chunks: list[AudioChunk] = []
     for chunk in chunks:
         if chunk.duration < settings.min_chunk_seconds:
@@ -90,18 +123,22 @@ def transcribe_chunks(
     _save_manifest(work_dir, valid_chunks, cache)
     total = len(valid_chunks)
     segments: list[Segment] = []
+    words: list[Word] = []
 
     for idx, chunk in enumerate(valid_chunks, 1):
         base_stage = f"Transcribing chunk {idx}/{total}"
-        payload = cache.load_transcript(work_dir, chunk.path.stem)
+        payload = cache.load_transcript(work_dir, chunk.path.stem, require_words=require_words)
         if payload is not None:
             if on_stage is not None:
                 on_stage(f"{base_stage} (cached)")
         else:
+            existing_segment_only = cache.load_transcript(work_dir, chunk.path.stem, require_words=False) is not None
+            label = f"{base_stage} (adding word timestamps)" if (require_words and existing_segment_only) else base_stage
             if on_stage is not None:
-                on_stage(base_stage)
-            payload = groq.transcribe_chunk(chunk.path, on_status=on_status)
+                on_stage(label)
+            payload = groq.transcribe_chunk(chunk.path, include_words=True, on_status=on_status)
             cache.save_transcript(work_dir, chunk.path.stem, payload)
         segments.extend(segments_from_payload(payload, chunk.start, chunk.end))
+        words.extend(words_from_payload(payload, chunk.start))
 
-    return segments
+    return Transcript(segments=segments, words=words)

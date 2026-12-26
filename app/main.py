@@ -19,13 +19,14 @@ store = JobStore()
 cache = CacheStore(settings)
 groq = GroqClient(settings)
 job_queue = JobQueue(
-    lambda job_id, url: run_pipeline(
+    lambda job_id, url, captions: run_pipeline(
         job_id,
         url,
         settings=settings,
         store=store,
         cache=cache,
         groq=groq,
+        captions_enabled=captions,
     )
 )
 
@@ -54,7 +55,7 @@ def create_job(req: JobRequest) -> JobCreateResponse:
     if not req.url.startswith(("https://", "http://")):
         raise HTTPException(400, "Enter a full http(s) URL")
     job_id = store.create()
-    job_queue.submit(job_id, req.url)
+    job_queue.submit(job_id, req.url, req.captions)
     return JobCreateResponse(job_id=job_id)
 
 
