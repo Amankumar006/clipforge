@@ -1,0 +1,17 @@
+{
+  "default": {
+    "label": "Default Watermark",
+    "mode": "watermark",
+    "logo_key": "",
+    "remove_dark_bg": false,
+    "position": "top-right",
+    "scale_pct": 14,
+    "opacity_pct": 85,
+    "wordmark": "YOUR BRAND",
+    "handle": "@YourChannel",
+    "tagline": "SHORTS  ·  HIGHLIGHTS",
+    "kicker": "SERIES  ·  EP 01",
+    "accent_hex": "#92E0F5",
+    "glow_hex": "#46B4DC"
+  }
+}

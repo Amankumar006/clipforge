@@ -1,0 +1,30 @@
+{
+  "default": {
+    "label": "Default Shorts",
+    "niche": "short-form video highlights",
+    "tone": "clear, specific, conversational, curiosity-driven without hype",
+    "channel_id": "",
+    "footer_template": "Original footage: {credit}\nSubscribe for more clips.",
+    "default_hashtags": ["shorts"],
+    "banned_phrases": [
+      "you won't believe",
+      "watch till the end",
+      "watch until the end",
+      "mind blown",
+      "jaw dropping",
+      "gone wrong",
+      "insane",
+      "viral",
+      "fyp",
+      "trending"
+    ],
+    "example_titles": [
+      "Why He Packed This Extra Gear for the Trip",
+      "30 Seconds After Casting, Everything Changed"
+    ],
+    "outlier_examples": [],
+    "default_category_id": "24",
+    "default_language": "en",
+    "default_audio_language": "en"
+  }
+}

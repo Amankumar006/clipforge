@@ -157,6 +157,7 @@ SMART_FRAMING=true
 | `CAPTION_FONT` | `Helvetica Neue` | Font name written into generated ASS subtitle files |
 | `BASE_URL` | `http://localhost:8000` | Base URL used in returned clip `file_url` links and default redirect URI |
 | `FRONTEND_URL` | `http://localhost:5173` | Where `/youtube/callback` redirects after OAuth completes |
+| `CHANNEL_PROFILES_PATH` | `.secrets/channel_profiles.json` | Optional local (gitignored) per-channel Shorts packaging profiles |
 | `YOUTUBE_CLIENT_ID` | *(empty)* | Optional env-var alternative to the downloaded OAuth client JSON |
 | `YOUTUBE_CLIENT_SECRET` | *(empty)* | Optional env-var alternative to the downloaded OAuth client JSON |
 | `YOUTUBE_CLIENT_SECRETS_FILE` | `.secrets/google_client_secret.json` | Default path for the primary Google OAuth client JSON |
@@ -329,10 +330,43 @@ With YouTube OAuth JSON installed, `/youtube/status` returns `"configured": true
 6. Google redirects back to `http://localhost:8000/youtube/callback`, which exchanges the authorization code using **PKCE (`S256`)**, verifies the CSRF `state` token, fetches channel details, writes tokens atomically to `.secrets/youtube_tokens.json` (`0600` permissions), and redirects back to `http://localhost:5173/?youtube=connected&channel=<title>`.
 7. Your connected channel pill (avatar, name, handle) appears in the header. Click `×` on a pill to revoke and disconnect it locally.
 8. On any clip card (from the current job or **Saved jobs**), click **YouTube** to open **Push to YouTube Shorts**:
-   - Select the target channel.
-   - Edit **Title** (`<= 100` chars), **Description** (`<= 5000` chars), **Tags** (comma-separated, `<= 500` total chars), **Category**, **Language**, **Audio language**, **Made for kids**, and **Notify subscribers**.
-   - Choose **Schedule** (automatically sets `privacyStatus: "private"` and `publishAt` in UTC, required by the YouTube Data API), **Public now**, **Unlisted**, or **Private**.
+   - *(Optional)* In **Draft title, caption & tags**, choose a channel profile, add optional **Source title**, **Creator credit**, or **Missing context** (especially helpful for visual or non-English clips), and click **Generate draft**.
+   - Review the **top 3 distinct title choices** (with a **`~40`-char mobile preview** and alignment/grounding warnings), optionally expand **View all 6 ranked candidates**, edit **Title**, **Description & hashtags**, and **Tags**, and copy the suggested **Pinned comment**.
+   - Select the target channel, category, languages, **Made for kids**, **Notify subscribers**, and choose **Schedule** (automatically sets `privacyStatus: "private"` and `publishAt` in UTC, required by the YouTube Data API), **Public now**, **Unlisted**, or **Private**.
    - Watch live streaming upload progress (`4 MiB` resumable chunks) directly on the clip card, then click **View** to open the resulting YouTube Short URL.
+
+> **Important:** Generating a draft **never** uploads or schedules automatically. Review and edit every field before clicking **Upload & Schedule** / **Upload to YouTube**.
+
+---
+
+## 7.1. Shorts Packaging Profiles & Caching (Optional)
+
+ClipForge ships with a generic `profiles.example.json` (no personal channels or emails) and reads optional private profiles from `.secrets/channel_profiles.json` (gitignored).
+
+```bash
+mkdir -p -m 700 .secrets
+cp profiles.example.json .secrets/channel_profiles.json
+chmod 600 .secrets/channel_profiles.json
+```
+
+Each profile entry lets you customize:
+- `channel_id`: auto-selects this profile when that YouTube channel is selected in the modal.
+- `niche`, `tone`, `footer_template` (supports `{credit}` — omitted cleanly if empty), `default_hashtags`, `banned_phrases`.
+- `default_category_id`, `default_language`, `default_audio_language`.
+- `example_titles` and `outlier_examples` (`[{ "title": "...", "multiplier": 4.2, "note": "..." }]`): refine these manually later from your own top-performing Shorts (e.g. `views ÷ median views of recent comparable Shorts`). These are passed as **style inspiration only** — the generator is instructed never to copy names or claims from examples.
+
+### On-Video Captions vs. Post Captions
+
+- ClipForge keeps its existing burned-in ASS subtitles (`app/services/captions.py`, `3–5` words per line) unchanged for spoken clips.
+- If a source video already has burned-in subtitles, uncheck **Burn in captions** when generating the job to avoid double subtitles.
+
+### Caching & Limitations
+
+- Metadata drafts use at most **2 compact Groq calls** per uncached clip (6 candidate generation + position-shuffled ranking with heuristic fallback) and cache results in `jobs/<job_id>/metadata.json` keyed by transcript, profile, context, model, and prompt version. Reopening the modal and clicking **Generate draft** with identical inputs returns the cached draft with zero API calls; the refresh button forces regeneration.
+- **Experiment, not a guarantee:** Strong packaging helps search classification and early viewer comprehension, but Shorts reach depends heavily on the actual video hook (`0–3s`), retention, and audience fit.
+- **Visual / non-English clips:** Without an `.ass` transcript or `candidates.json` excerpt, add a brief description in **Missing context** describing the opening seconds so titles remain grounded.
+- **Grounding warnings are heuristic:** Automated checks flag capitalized words or numbers missing from the transcript/context; always double-check names, episodes, and claims manually before publishing.
+- **Groq free-tier limits:** `POST /clips/metadata` reuses `GroqClient` (`429` retry handling and daily-limit error reporting).
 
 ---
 
@@ -346,6 +380,8 @@ With YouTube OAuth JSON installed, `/youtube/status` returns `"configured": true
 | `GET` | `/jobs/{job_id}` | Poll job status, active stage, rate-limit notes, and generated clips |
 | `GET` | `/files/{job_id}/{name}` | Stream/download a generated MP4 file |
 | `GET` | `/library/jobs` | List recent saved job folders in `jobs/` containing MP4 clips |
+| `GET` | `/metadata/profiles` | List safe channel profile metadata (no secrets) |
+| `POST` | `/clips/metadata` | Generate or return cached Shorts titles, description, hashtags, tags, and pinned comment |
 | `GET` | `/youtube/status` | Check OAuth configuration, client labels, and connected channels (no secrets) |
 | `POST` | `/youtube/connect` | Start Google OAuth2 + PKCE flow (optional `{ "client_key": "..." }`) |
 | `GET` | `/youtube/callback` | Handle Google OAuth redirect and save tokens locally |

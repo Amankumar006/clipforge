@@ -120,6 +120,188 @@ class YouTubeUploadResponse(BaseModel):
     video_id: str | None = None
     video_url: str | None = None
     error: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+    attempts: int = 1
+
+
+class YouTubeUploadRetryRequest(BaseModel):
+    publish_at: str | None = None
+
+
+class YouTubeUploadPatchRequest(BaseModel):
+    publish_at: str | None = None
+    title: str | None = None
+    description: str | None = None
+    tags: list[str] | None = None
+    privacy_status: YouTubePrivacy | None = None
+
+
+class YouTubeScheduledSlot(BaseModel):
+    id: str
+    title: str
+    publish_at: str
+    privacy_status: str = "private"
+    source: Literal["youtube", "local_queue"] = "youtube"
+    status: str = ""
+    video_url: str | None = None
+
+
+class YouTubeChannelScheduleResponse(BaseModel):
+    channel_id: str
+    tz_offset_minutes: int = 330
+    max_per_day: int = 3
+    min_gap_hours: float = 3.5
+    scheduled: list[YouTubeScheduledSlot] = []
+    published_today: list[YouTubeScheduledSlot] = []
+    daily_counts: dict[str, int] = {}
+    warnings: list[str] = []
+    suggested_publish_at: str = ""
+
+
+class ChannelProfileInfo(BaseModel):
+    key: str
+    label: str
+    niche: str = ""
+    tone: str = ""
+    channel_id: str = ""
+    default_category_id: str = "24"
+    default_language: str = "en"
+    default_audio_language: str = "en"
+    example_count: int = 0
+    source: Literal["local", "example"] = "example"
+
+
+class ChannelProfilesResponse(BaseModel):
+    has_local_file: bool
+    local_file_path: str
+    profiles: list[ChannelProfileInfo] = []
+
+
+class TitleCandidateOutput(BaseModel):
+    text: str
+    angle: str = "general"
+    char_count: int = 0
+    mobile_preview: str = ""
+    truncated_on_mobile: bool = False
+    reason: str = ""
+    rank: int = 0
+    score: float = 0.0
+    warnings: list[str] = []
+
+
+class ClipMetadataRequest(BaseModel):
+    job_id: str
+    filename: str
+    profile_key: str | None = None
+    channel_id: str | None = None
+    source_title: str = ""
+    creator_credit: str = ""
+    context: str = ""
+    force_refresh: bool = False
+
+
+class ClipMetadataResponse(BaseModel):
+    job_id: str
+    filename: str
+    profile_key: str
+    profile_label: str
+    cached: bool = False
+    transcript_source: Literal["ass", "candidates_excerpt", "user_context"] = "ass"
+    opening_excerpt: str = ""
+    top_titles: list[TitleCandidateOutput] = []
+    all_titles: list[TitleCandidateOutput] = []
+    description: str = ""
+    hashtags: list[str] = []
+    tags: list[str] = []
+    tags_char_count: int = 0
+    pinned_comment: str = ""
+    target_queries: list[str] = []
+    warnings: list[str] = []
+    default_category_id: str = "24"
+    default_language: str = "en"
+    default_audio_language: str = "en"
+    ranking_mode: Literal["llm", "heuristic_fallback"] = "llm"
+    generated_at: str = ""
+
+
+BrandingMode = Literal["watermark", "cinema_frame"]
+WatermarkPosition = Literal["top-left", "top-right", "bottom-left", "bottom-right"]
+BrandingJobStatus = Literal["queued", "rendering", "completed", "failed"]
+
+
+class BrandingConfig(BaseModel):
+    label: str = "Default Watermark"
+    mode: BrandingMode = "watermark"
+    logo_key: str = ""
+    remove_dark_bg: bool = False
+    position: WatermarkPosition = "top-right"
+    scale_pct: int = 14
+    opacity_pct: int = 85
+    wordmark: str = ""
+    handle: str = ""
+    tagline: str = ""
+    kicker: str = ""
+    title: str = ""
+    subtitle: str = ""
+    accent_hex: str = "#92E0F5"
+    glow_hex: str = "#46B4DC"
+
+
+class BrandingProfileEntry(BrandingConfig):
+    key: str
+    source: Literal["local", "example"] = "local"
+
+
+class BrandingProfilesResponse(BaseModel):
+    has_local_file: bool
+    profiles: list[BrandingProfileEntry] = []
+
+
+class BrandingProfileSaveRequest(BrandingConfig):
+    key: str
+
+
+class BrandingLogoUploadRequest(BaseModel):
+    logo_key: str
+    data_url: str
+
+
+class BrandingLogoUploadResponse(BaseModel):
+    logo_key: str
+    logo_url: str
+
+
+class BrandingPreviewRequest(BaseModel):
+    job_id: str
+    filename: str
+    preview_time_s: float = 2.0
+    config: BrandingConfig
+
+
+class BrandingPreviewResponse(BaseModel):
+    image_data_url: str
+    source_width: int
+    source_height: int
+    frame_width: int
+    frame_height: int
+
+
+class BrandingApplyRequest(BaseModel):
+    job_id: str
+    filename: str
+    config: BrandingConfig
+
+
+class BrandingJobResponse(BaseModel):
+    render_id: str
+    status: BrandingJobStatus
+    job_id: str
+    source_filename: str
+    output_filename: str | None = None
+    file_url: str | None = None
+    mode: BrandingMode
+    error: str | None = None
 
 
 @dataclass(frozen=True)

@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -24,12 +24,19 @@ from urllib.parse import urlencode
 import httpx
 
 from app.config import Settings
-from app.models import YouTubeChannelInfo, YouTubeOAuthClientInfo, YouTubeUploadRequest
+from app.models import (
+    YouTubeChannelInfo,
+    YouTubeOAuthClientInfo,
+    YouTubeUploadPatchRequest,
+    YouTubeUploadRequest,
+)
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 YOUTUBE_CHANNELS_URL = "https://www.googleapis.com/youtube/v3/channels"
+YOUTUBE_PLAYLIST_ITEMS_URL = "https://www.googleapis.com/youtube/v3/playlistItems"
+YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos"
 YOUTUBE_UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 
 OAUTH_SCOPES = (
@@ -41,6 +48,8 @@ UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB (multiple of 256 KiB required by Y
 MAX_TAG_TOTAL_CHARS = 500
 MAX_TITLE_CHARS = 100
 MAX_DESCRIPTION_CHARS = 5000
+MAX_UPLOAD_HISTORY = 200
+PREFERRED_LOCAL_SLOTS: tuple[tuple[int, int], ...] = ((13, 30), (17, 30), (21, 0))
 
 
 class YouTubeError(RuntimeError):
@@ -146,9 +155,10 @@ class YouTubeService:
         self._http = http_client or httpx.Client(timeout=httpx.Timeout(120.0, connect=20.0))
         self._owns_client = http_client is None
         self._tokens_path = (settings.secrets_dir / "youtube_tokens.json").resolve()
+        self._queue_path = (settings.secrets_dir / "upload_queue.json").resolve()
         self._lock = threading.Lock()
         self._pending_states: dict[str, _PendingAuth] = {}
-        self._uploads: dict[str, dict[str, Any]] = {}
+        self._uploads: dict[str, dict[str, Any]] = self._load_uploads()
         self._upload_queue: queue.Queue[tuple[str, YouTubeUploadRequest, Path] | None] = queue.Queue()
         self._worker_thread: threading.Thread | None = None
 
@@ -263,19 +273,67 @@ class YouTubeService:
             return {}
         return raw if isinstance(raw, dict) else {}
 
-    def _write_tokens(self, tokens: dict[str, dict[str, Any]]) -> None:
+    def _write_json_private(self, path: Path, payload: Any) -> None:
         self._settings.secrets_dir.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(self._settings.secrets_dir, 0o700)
         except OSError:
             pass
-        tmp = self._tokens_path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(tokens, indent=2), encoding="utf-8")
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
         except OSError:
             pass
-        os.replace(tmp, self._tokens_path)
+        os.replace(tmp, path)
+
+    def _write_tokens(self, tokens: dict[str, dict[str, Any]]) -> None:
+        self._write_json_private(self._tokens_path, tokens)
+
+    # ── Persistent upload queue helpers (0600, atomic write) ───────────────
+
+    def _load_uploads(self) -> dict[str, dict[str, Any]]:
+        if not self._queue_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self._queue_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        loaded: dict[str, dict[str, Any]] = {}
+        dirty = False
+        now = _utcnow_iso()
+        for uid, rec in raw.items():
+            if not isinstance(rec, dict):
+                continue
+            entry = dict(rec)
+            # Never silently double-upload after an abrupt restart.
+            if entry.get("status") in ("queued", "uploading"):
+                entry["status"] = "failed"
+                entry["progress"] = 0
+                entry["error"] = "Interrupted by server restart. Retry to upload."
+                entry["updated_at"] = now
+                dirty = True
+            loaded[str(uid)] = entry
+        if dirty:
+            try:
+                self._write_json_private(self._queue_path, loaded)
+            except OSError:
+                pass
+        return loaded
+
+    def _persist_uploads_locked(self) -> None:
+        if len(self._uploads) > MAX_UPLOAD_HISTORY:
+            # Drop oldest entries first (dict preserves insertion order).
+            excess = len(self._uploads) - MAX_UPLOAD_HISTORY
+            for old_key in list(self._uploads.keys())[:excess]:
+                self._uploads.pop(old_key, None)
+        self._write_json_private(self._queue_path, self._uploads)
+
+    @staticmethod
+    def _public_upload_record(record: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in record.items() if k != "request"}
 
     # ── Status & OAuth flow ────────────────────────────────────────────────
 
@@ -513,6 +571,7 @@ class YouTubeService:
                 "publish_at": publish_at,
             }
         )
+        now = _utcnow_iso()
         upload_id = uuid.uuid4().hex[:12]
         record: dict[str, Any] = {
             "upload_id": upload_id,
@@ -528,27 +587,303 @@ class YouTubeService:
             "video_id": None,
             "video_url": None,
             "error": None,
+            "created_at": now,
+            "updated_at": now,
+            "attempts": 1,
+            "request": normalized.model_dump(),
         }
         with self._lock:
             self._uploads[upload_id] = record
+            self._persist_uploads_locked()
         self._ensure_worker()
         self._upload_queue.put((upload_id, normalized, file_path))
-        return dict(record)
+        return self._public_upload_record(record)
+
+    def _resolve_clip_file(self, job_id: str, filename: str) -> Path:
+        file_path = (self._settings.jobs_dir / job_id / filename).resolve()
+        if self._settings.jobs_dir not in file_path.parents or not file_path.is_file():
+            raise YouTubeError("Clip file not found.")
+        if file_path.suffix.lower() != ".mp4":
+            raise YouTubeError("Only MP4 files can be uploaded to YouTube.")
+        return file_path
+
+    def update_upload_entry(self, upload_id: str, patch: YouTubeUploadPatchRequest) -> dict[str, Any]:
+        """Edit or reschedule a local queued/failed upload before it completes on YouTube."""
+        with self._lock:
+            record = self._uploads.get(upload_id)
+            if record is None:
+                raise YouTubeError("Unknown upload.")
+            if record.get("status") == "completed":
+                raise YouTubeError(
+                    "This video is already uploaded to YouTube. Edit its schedule directly in YouTube Studio."
+                )
+            if record.get("status") == "uploading":
+                raise YouTubeError("Cannot edit an upload while it is actively uploading.")
+            raw_req = record.get("request")
+            if not isinstance(raw_req, dict):
+                raise YouTubeError("Upload payload is missing; re-enqueue this clip manually.")
+            req = YouTubeUploadRequest.model_validate(raw_req)
+            updates: dict[str, Any] = {}
+            if patch.title is not None:
+                title = patch.title.strip()
+                if not title:
+                    raise YouTubeError("Enter a video title.")
+                if len(title) > MAX_TITLE_CHARS:
+                    raise YouTubeError(f"Title must be {MAX_TITLE_CHARS} characters or fewer.")
+                updates["title"] = title
+            if patch.description is not None:
+                if len(patch.description) > MAX_DESCRIPTION_CHARS:
+                    raise YouTubeError(f"Description must be {MAX_DESCRIPTION_CHARS} characters or fewer.")
+                updates["description"] = patch.description
+            if patch.tags is not None:
+                updates["tags"] = _clean_tags(patch.tags)
+            if patch.publish_at is not None:
+                if patch.publish_at.strip():
+                    updates["publish_at"] = _parse_iso_future(patch.publish_at)
+                    updates["privacy_status"] = "private"
+                else:
+                    updates["publish_at"] = None
+                    if patch.privacy_status is not None:
+                        updates["privacy_status"] = patch.privacy_status
+            elif patch.privacy_status is not None:
+                if req.publish_at:
+                    updates["privacy_status"] = "private"
+                else:
+                    updates["privacy_status"] = patch.privacy_status
+
+            new_req = req.model_copy(update=updates)
+            record["title"] = new_req.title
+            record["privacy_status"] = new_req.privacy_status
+            record["publish_at"] = new_req.publish_at
+            record["request"] = new_req.model_dump()
+            record["updated_at"] = _utcnow_iso()
+            self._persist_uploads_locked()
+            return self._public_upload_record(record)
+
+    def retry_upload(self, upload_id: str, *, publish_at: str | None = None) -> dict[str, Any]:
+        """Re-enqueue a failed upload (optionally with a new future schedule time)."""
+        with self._lock:
+            record = self._uploads.get(upload_id)
+            if record is None:
+                raise YouTubeError("Unknown upload.")
+            if record.get("status") != "failed":
+                raise YouTubeError("Only failed uploads can be retried.")
+            raw_req = record.get("request")
+            if not isinstance(raw_req, dict):
+                raise YouTubeError("Upload payload is missing; re-enqueue this clip manually.")
+            req = YouTubeUploadRequest.model_validate(raw_req)
+            file_path = self._resolve_clip_file(req.job_id, req.filename)
+            if publish_at is not None and publish_at.strip():
+                norm_pub = _parse_iso_future(publish_at)
+                req = req.model_copy(update={"publish_at": norm_pub, "privacy_status": "private"})
+            elif req.publish_at:
+                try:
+                    _parse_iso_future(req.publish_at)
+                except YouTubeError as exc:
+                    raise YouTubeError(
+                        "Previous schedule time is in the past. Provide a new future publish_at time."
+                    ) from exc
+            tokens = self._read_tokens()
+            channel = tokens.get(req.channel_id)
+            if not channel:
+                raise YouTubeError("Selected YouTube channel is not connected.")
+            record["title"] = req.title
+            record["channel_title"] = str(channel.get("title") or req.channel_id)
+            record["privacy_status"] = req.privacy_status
+            record["publish_at"] = req.publish_at
+            record["status"] = "queued"
+            record["progress"] = 0
+            record["error"] = None
+            record["attempts"] = int(record.get("attempts") or 1) + 1
+            record["updated_at"] = _utcnow_iso()
+            record["request"] = req.model_dump()
+            self._persist_uploads_locked()
+            public = self._public_upload_record(record)
+        self._ensure_worker()
+        self._upload_queue.put((upload_id, req, file_path))
+        return public
+
+    def get_channel_schedule(
+        self,
+        channel_id: str,
+        *,
+        tz_offset_minutes: int = 330,
+        max_per_day: int = 3,
+        min_gap_hours: float = 3.5,
+        candidate_publish_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch real YouTube scheduled/today uploads and merge local queued/failed entries."""
+        access_token = self._get_valid_access_token(channel_id)
+        tz = timezone(timedelta(minutes=max(-720, min(840, tz_offset_minutes))))
+        now_utc = datetime.now(timezone.utc)
+        today_local = now_utc.astimezone(tz).date()
+
+        ch_resp = self._http.get(
+            YOUTUBE_CHANNELS_URL,
+            params={"part": "contentDetails", "id": channel_id},
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if ch_resp.status_code >= 400:
+            raise YouTubeError(_format_api_error(ch_resp, "Failed to read YouTube channel uploads"))
+        items = (ch_resp.json() or {}).get("items") or []
+        if not items:
+            raise YouTubeError("YouTube channel not found.")
+        uploads_pid = str(
+            ((items[0].get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads") or ""
+        )
+
+        scheduled_slots: list[dict[str, Any]] = []
+        published_today: list[dict[str, Any]] = []
+        if uploads_pid:
+            pl_resp = self._http.get(
+                YOUTUBE_PLAYLIST_ITEMS_URL,
+                params={"part": "contentDetails", "maxResults": "25", "playlistId": uploads_pid},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if pl_resp.status_code >= 400:
+                raise YouTubeError(_format_api_error(pl_resp, "Failed to list channel uploads"))
+            vid_ids = [
+                str((it.get("contentDetails") or {}).get("videoId") or "")
+                for it in ((pl_resp.json() or {}).get("items") or [])
+                if (it.get("contentDetails") or {}).get("videoId")
+            ]
+            if vid_ids:
+                v_resp = self._http.get(
+                    YOUTUBE_VIDEOS_URL,
+                    params={"part": "snippet,status", "id": ",".join(vid_ids[:25])},
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if v_resp.status_code >= 400:
+                    raise YouTubeError(_format_api_error(v_resp, "Failed to read upload statuses"))
+                for vit in ((v_resp.json() or {}).get("items") or []):
+                    vid = str(vit.get("id") or "")
+                    sn = vit.get("snippet") or {}
+                    st = vit.get("status") or {}
+                    privacy = str(st.get("privacyStatus") or "private")
+                    pub_at_raw = str(st.get("publishAt") or "")
+                    published_raw = str(sn.get("publishedAt") or "")
+                    title = str(sn.get("title") or vid)
+                    if privacy == "private" and pub_at_raw:
+                        dt = _parse_iso_any(pub_at_raw)
+                        if dt and dt > now_utc:
+                            scheduled_slots.append({
+                                "id": vid,
+                                "title": title,
+                                "publish_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "privacy_status": privacy,
+                                "source": "youtube",
+                                "status": str(st.get("uploadStatus") or "processed"),
+                                "video_url": f"https://www.youtube.com/shorts/{vid}",
+                            })
+                    elif privacy == "public" and published_raw:
+                        dt = _parse_iso_any(published_raw)
+                        if dt and dt.astimezone(tz).date() == today_local:
+                            published_today.append({
+                                "id": vid,
+                                "title": title,
+                                "publish_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "privacy_status": privacy,
+                                "source": "youtube",
+                                "status": "published",
+                                "video_url": f"https://www.youtube.com/shorts/{vid}",
+                            })
+
+        # Merge local queued/uploading/failed uploads targeting this channel.
+        with self._lock:
+            local_entries = [dict(r) for r in self._uploads.values() if r.get("channel_id") == channel_id]
+        for rec in local_entries:
+            if rec.get("status") == "completed" or not rec.get("publish_at"):
+                continue
+            dt = _parse_iso_any(str(rec["publish_at"]))
+            if dt and dt > now_utc:
+                scheduled_slots.append({
+                    "id": str(rec["upload_id"]),
+                    "title": str(rec.get("title") or rec.get("filename") or ""),
+                    "publish_at": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "privacy_status": str(rec.get("privacy_status") or "private"),
+                    "source": "local_queue",
+                    "status": str(rec.get("status") or "queued"),
+                    "video_url": rec.get("video_url"),
+                })
+
+        scheduled_slots.sort(key=lambda s: s["publish_at"])
+        published_today.sort(key=lambda s: s["publish_at"])
+
+        occupied_dts: list[datetime] = []
+        daily_counts: dict[str, int] = {}
+        for slot in published_today + scheduled_slots:
+            dt = _parse_iso_any(slot["publish_at"])
+            if not dt:
+                continue
+            occupied_dts.append(dt)
+            day_key = dt.astimezone(tz).date().isoformat()
+            daily_counts[day_key] = daily_counts.get(day_key, 0) + 1
+
+        occupied_dts.sort()
+        warnings = _compute_spacing_warnings(
+            occupied_dts,
+            daily_counts,
+            tz=tz,
+            max_per_day=max_per_day,
+            min_gap_hours=min_gap_hours,
+        )
+        if candidate_publish_at and candidate_publish_at.strip():
+            cand_dt = _parse_iso_any(candidate_publish_at)
+            if cand_dt is None:
+                warnings.append("Invalid candidate_publish_at timestamp.")
+            else:
+                cand_local = cand_dt.astimezone(tz)
+                cand_day = cand_local.date().isoformat()
+                if cand_dt <= now_utc:
+                    warnings.append("Proposed publish time is in the past.")
+                if daily_counts.get(cand_day, 0) >= max_per_day:
+                    warnings.append(
+                        f"{cand_day} already has {daily_counts[cand_day]} upload(s) (limit {max_per_day}/day)."
+                    )
+                for ex_dt in occupied_dts:
+                    gap_h = abs((cand_dt - ex_dt).total_seconds()) / 3600.0
+                    if gap_h < min_gap_hours:
+                        warnings.append(
+                            f"Only {gap_h:.1f}h from another slot at {ex_dt.astimezone(tz).strftime('%b %d %H:%M')} (recommended >= {min_gap_hours:.1f}h)."
+                        )
+                        break
+
+        suggested = _suggest_next_slot(
+            now_utc=now_utc,
+            occupied_dts=occupied_dts,
+            daily_counts=daily_counts,
+            tz=tz,
+            max_per_day=max_per_day,
+            min_gap_hours=min_gap_hours,
+        )
+        return {
+            "channel_id": channel_id,
+            "tz_offset_minutes": tz_offset_minutes,
+            "max_per_day": max_per_day,
+            "min_gap_hours": min_gap_hours,
+            "scheduled": scheduled_slots,
+            "published_today": published_today,
+            "daily_counts": dict(sorted(daily_counts.items())),
+            "warnings": list(dict.fromkeys(warnings)),
+            "suggested_publish_at": suggested,
+        }
 
     def get_upload(self, upload_id: str) -> dict[str, Any] | None:
         with self._lock:
             record = self._uploads.get(upload_id)
-            return dict(record) if record is not None else None
+            return self._public_upload_record(record) if record is not None else None
 
     def list_uploads(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [dict(r) for r in reversed(list(self._uploads.values()))]
+            return [self._public_upload_record(r) for r in reversed(list(self._uploads.values()))]
 
     def _update_upload(self, upload_id: str, **fields: Any) -> None:
         with self._lock:
             record = self._uploads.get(upload_id)
             if record is not None:
                 record.update(fields)
+                record["updated_at"] = _utcnow_iso()
+                self._persist_uploads_locked()
 
     def _upload_worker(self) -> None:
         while True:
@@ -690,3 +1025,68 @@ def _parse_range_end(range_header: str | None, fallback: int) -> int:
         return int(end_str) + 1
     except ValueError:
         return fallback
+
+
+def _parse_iso_any(value: str) -> datetime | None:
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _compute_spacing_warnings(
+    occupied_dts: list[datetime],
+    daily_counts: dict[str, int],
+    *,
+    tz: timezone,
+    max_per_day: int,
+    min_gap_hours: float,
+) -> list[str]:
+    warnings: list[str] = []
+    for day_key, count in sorted(daily_counts.items()):
+        if count > max_per_day:
+            warnings.append(f"{day_key} has {count} uploads scheduled/published (recommended max {max_per_day}/day).")
+    for i in range(1, len(occupied_dts)):
+        prev_dt, cur_dt = occupied_dts[i - 1], occupied_dts[i]
+        gap_h = (cur_dt - prev_dt).total_seconds() / 3600.0
+        if gap_h < min_gap_hours:
+            warnings.append(
+                f"Slots at {prev_dt.astimezone(tz).strftime('%b %d %H:%M')} and "
+                f"{cur_dt.astimezone(tz).strftime('%b %d %H:%M')} are only {gap_h:.1f}h apart "
+                f"(recommended >= {min_gap_hours:.1f}h)."
+            )
+    return warnings
+
+
+def _suggest_next_slot(
+    *,
+    now_utc: datetime,
+    occupied_dts: list[datetime],
+    daily_counts: dict[str, int],
+    tz: timezone,
+    max_per_day: int,
+    min_gap_hours: float,
+) -> str:
+    min_start = now_utc + timedelta(minutes=30)
+    today_local = now_utc.astimezone(tz).date()
+    for day_offset in range(15):
+        day = today_local + timedelta(days=day_offset)
+        if daily_counts.get(day.isoformat(), 0) >= max_per_day:
+            continue
+        for hour, minute in PREFERRED_LOCAL_SLOTS:
+            cand_local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz)
+            cand_utc = cand_local.astimezone(timezone.utc)
+            if cand_utc <= min_start:
+                continue
+            if all(abs((cand_utc - ex).total_seconds()) / 3600.0 >= min_gap_hours for ex in occupied_dts):
+                return cand_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    fallback = (now_utc + timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    return fallback.strftime("%Y-%m-%dT%H:%M:%SZ")

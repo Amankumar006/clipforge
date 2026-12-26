@@ -86,6 +86,21 @@ class Settings:
     )
     youtube_redirect_uri: str = "http://localhost:8000/youtube/callback"
     frontend_url: str = "http://localhost:5173"
+    channel_profiles_path: Path = field(
+        default_factory=lambda: (ROOT / ".secrets" / "channel_profiles.json").resolve()
+    )
+    example_profiles_path: Path = field(
+        default_factory=lambda: (ROOT / "profiles.example.json").resolve()
+    )
+    branding_profiles_path: Path = field(
+        default_factory=lambda: (ROOT / ".secrets" / "branding_profiles.json").resolve()
+    )
+    example_branding_path: Path = field(
+        default_factory=lambda: (ROOT / "branding.example.json").resolve()
+    )
+    branding_logos_dir: Path = field(
+        default_factory=lambda: (ROOT / ".secrets" / "branding" / "logos").resolve()
+    )
 
     def __post_init__(self) -> None:
         if self.max_minutes <= 0:
@@ -150,4 +165,13 @@ class Settings:
                 "YOUTUBE_REDIRECT_URI", f"{base_url}/youtube/callback"
             ).strip(),
             frontend_url=os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/"),
+            channel_profiles_path=(
+                Path(os.getenv("CHANNEL_PROFILES_PATH", "").strip()).expanduser().resolve()
+                if os.getenv("CHANNEL_PROFILES_PATH", "").strip()
+                else (secrets_dir / "channel_profiles.json").resolve()
+            ),
+            example_profiles_path=(ROOT / "profiles.example.json").resolve(),
+            branding_profiles_path=(secrets_dir / "branding_profiles.json").resolve(),
+            example_branding_path=(ROOT / "branding.example.json").resolve(),
+            branding_logos_dir=(secrets_dir / "branding" / "logos").resolve(),
         )
