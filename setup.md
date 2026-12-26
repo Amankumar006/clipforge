@@ -15,7 +15,7 @@ ClipForge runs as a local, single-user studio inside one repository:
 | Backend API | `app/main.py` | FastAPI server (jobs, file serving, saved-job library, YouTube OAuth & resumable uploads) |
 | Pipeline | `app/pipeline.py` | Sequential pipeline: download → audio split → Groq Whisper → clip selection → FFmpeg render |
 | Face Model | `app/assets/face_detection_yunet_2023mar.onnx` | Local YuNet ONNX model used for 2 FPS smart 9:16 face-tracking crops |
-| Frontend UI | `cliping/` | Vite + React + TypeScript UI for generating, previewing, downloading, and scheduling Shorts |
+| Frontend UI | `frontend/` | Vite + React + TypeScript UI for generating, previewing, downloading, and scheduling Shorts |
 | Local State | `cache/`, `jobs/`, `.secrets/` | Cached downloads/transcripts, rendered MP4 clips, and `0600` OAuth credentials/tokens (all gitignored) |
 
 ---
@@ -81,7 +81,7 @@ ls -lh app/assets/face_detection_yunet_2023mar.onnx
 ### Frontend
 
 ```bash
-npm --prefix cliping install
+npm --prefix frontend install
 ```
 
 ---
@@ -162,7 +162,7 @@ SMART_FRAMING=true
 
 ### Optional Frontend Environment Variable
 
-`cliping/` calls `http://localhost:8000` by default. To point it at another backend URL, create `cliping/.env.local`:
+`frontend/` calls `http://localhost:8000` by default. To point it at another backend URL, create `frontend/.env.local`:
 
 ```env
 VITE_API_BASE=http://localhost:8000
@@ -300,7 +300,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 ### Terminal 2 — Frontend (Vite)
 
 ```bash
-npm --prefix cliping run dev -- --host 127.0.0.1 --port 5173
+npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
 ```
 
 Open **`http://localhost:5173/`** in your browser.
@@ -405,9 +405,9 @@ When submitting directly via `POST /jobs`, you can pass optional glossary fields
 ### Frontend Build & Typecheck
 
 ```bash
-npm --prefix cliping run typecheck
-npm --prefix cliping run build
-npm --prefix cliping run lint
+npm --prefix frontend run typecheck
+npm --prefix frontend run build
+npm --prefix frontend run lint
 ```
 
 ### Caching & Disk Management

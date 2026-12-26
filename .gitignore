@@ -19,12 +19,12 @@ cache/
 *.ytdl
 
 # Frontend build outputs & dependencies
-cliping/node_modules/
-cliping/dist/
-cliping/dist-ssr/
-cliping/*.local
-cliping/.env
-cliping/.env.*
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/*.local
+frontend/.env
+frontend/.env.*
 
 # OS metadata
 .DS_Store
