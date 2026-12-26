@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -11,11 +10,7 @@ from app.config import Settings
 from app.models import ClipCandidate, RankedClip, Segment, Sentence, TranscriptChunk
 from app.utils.cache import write_json_atomic
 from app.utils.groq_client import GroqAPIError, GroqClient, StatusCallback
-
-ABBREVIATIONS = {
-    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.", "u.s.", "u.k.",
-}
-SENTENCE_END_RE = re.compile(r'[.!?]["\'”’)\]]*$')
+from app.utils.text import sentence_end as segment_ends_sentence
 
 
 def estimate_tokens(text: str) -> int:
@@ -25,14 +20,6 @@ def estimate_tokens(text: str) -> int:
 def single_line(text: object, fallback: str = "") -> str:
     cleaned = " ".join(str(text or "").split())
     return cleaned or fallback
-
-
-def segment_ends_sentence(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped or not SENTENCE_END_RE.search(stripped):
-        return False
-    last_word = stripped.split()[-1].lower().strip("\"'”’)]")
-    return last_word not in ABBREVIATIONS
 
 
 def build_sentences(segments: list[Segment]) -> list[Sentence]:
@@ -135,7 +122,20 @@ def chunk_transcript_with_overlap(
     if not segments:
         return []
     prompt_overhead = 200
-    text_budget = max(400, max_chunk_tokens - prompt_overhead)
+    text_budget = max_chunk_tokens - prompt_overhead
+    parts = []
+    for seg in segments:
+        size = text_budget * 3 - len(_format_segment_line(Segment(seg.end, seg.end, "")))
+        if size < 1:
+            raise ValueError("Chunk budget is too small for timestamps")
+        if len(seg.text) <= size:
+            parts.append(seg)
+            continue
+        step = (seg.end - seg.start) / len(seg.text)
+        for start in range(0, len(seg.text), size):
+            stop = min(start + size, len(seg.text))
+            parts.append(Segment(seg.start + start * step, seg.start + stop * step, seg.text[start:stop]))
+    segments = parts
 
     chunks: list[TranscriptChunk] = []
     window_start = segments[0].start
@@ -187,7 +187,7 @@ def chunk_transcript_with_overlap(
         if last_idx >= n - 1 or actual_end >= last_video_end:
             break
 
-        next_start = max(actual_start + 1.0, actual_end - overlap_seconds)
+        next_start = min(actual_end, max(actual_start + 1.0, actual_end - overlap_seconds))
         next_idx = first_idx + 1
         while next_idx < n and segments[next_idx].end <= next_start:
             next_idx += 1
@@ -303,6 +303,15 @@ def build_ranking_prompt(
         for s in survivors
     ]
     prompt = render(minimal_items)
+    if estimate_tokens(prompt) > max_prompt_tokens:
+        for width in (20, 8, 0):
+            for item in minimal_items:
+                item["t"] = item["t"][:width]
+            prompt = render(minimal_items)
+            if estimate_tokens(prompt) <= max_prompt_tokens:
+                break
+        else:
+            raise GroqAPIError("Ranking budget too small for all candidates")
     return prompt, 3, estimate_tokens(prompt)
 
 
@@ -451,6 +460,8 @@ def pick_clips(
                 'Reply with JSON only: {"clips":[{"title":str,"start":number,"end":number,"score":0-100,"reason":str}]}\n\n'
                 + chunk.text
             )
+            if estimate_tokens(prompt) > settings.max_chunk_prompt_tokens:
+                raise GroqAPIError("Selection prompt exceeds the configured token budget")
             parsed = groq.chat_json(
                 prompt,
                 max_completion_tokens=settings.chunk_completion_reserve,

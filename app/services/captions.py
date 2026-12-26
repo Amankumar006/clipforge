@@ -7,12 +7,9 @@ from pathlib import Path
 
 from app.config import Settings
 from app.models import Word
+from app.utils.text import letters, sentence_end
 
-SENTENCE_END_RE = re.compile(r'[.!?]["\'”’)\]]*$')
-ABBREVIATIONS = {
-    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e.", "u.s.", "u.k.",
-}
-TRAILING_PUNCT_RE = re.compile(r'^([^\w]*?)([\w\'-]+.*?)([.,!?;:"\'”’)\]]*)$')
+TRAILING_PUNCT_RE = re.compile(r'^([^\w]*?)([\w\'-]+.*?)([.,!?。！？।॥…;:"\'”’)\]]*)$')
 CLAUSE_PAUSE_SECONDS = 0.6
 MIN_LINE_DURATION_SECONDS = 0.25
 SENTENCE_END_PADDING_SECONDS = 0.3
@@ -36,19 +33,12 @@ def format_ass_timestamp(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{cs:02d}"
 
 
-def _is_sentence_end_word(text: str) -> bool:
-    stripped = text.strip()
-    if not stripped or not SENTENCE_END_RE.search(stripped):
-        return False
-    return stripped.lower().strip("\"'”’)]") not in ABBREVIATIONS
-
-
 def _norm_token(word: str) -> str:
-    return re.sub(r"[^a-z0-9']+", "", word.lower())
+    return letters(word.casefold(), "'")
 
 
 def _trailing_punct(word: str) -> str:
-    match = re.search(r'([.,!?;:"\'”’)\]]+)$', word.strip())
+    match = re.search(r'([.,!?。！？।॥…;:"\'”’)\]]+)$', word.strip())
     return match.group(1) if match else ""
 
 
@@ -104,6 +94,7 @@ def refine_clip_end(
     clip_start: float,
     clip_end: float,
     *,
+    max_drift: float = 2.0,
     padding: float = SENTENCE_END_PADDING_SECONDS,
     video_duration: float | None = None,
 ) -> tuple[float, int | None]:
@@ -113,6 +104,8 @@ def refine_clip_end(
     into the next word (handles overlapping Whisper timestamps by stopping cleanly
     at the sentence-ending word's end). Returns (refined_end, last_word_index).
     """
+    if video_duration is not None:
+        clip_end = min(clip_end, video_duration)
     if not words:
         return clip_end, None
 
@@ -122,7 +115,7 @@ def refine_clip_end(
             continue
         if w.start >= clip_end:
             break
-        if _is_sentence_end_word(w.word):
+        if sentence_end(w.word):
             last_sentence_idx = idx
 
     if last_sentence_idx is None:
@@ -142,7 +135,8 @@ def refine_clip_end(
 
     if video_duration is not None:
         refined_end = min(refined_end, video_duration)
-    refined_end = max(clip_start + 1.0, refined_end)
+    if abs(refined_end - clip_end) > max_drift or not 5 <= refined_end - clip_start <= 90:
+        return clip_end, None
     return round(refined_end, 3), last_sentence_idx
 
 
@@ -193,7 +187,7 @@ def group_words_into_lines(
             should_break = True
         elif len(cur) >= max_words:
             should_break = True
-        elif len(cur) >= min_words and (SENTENCE_END_RE.search(word.word) or next_gap >= CLAUSE_PAUSE_SECONDS):
+        elif len(cur) >= min_words and (sentence_end(word.word) or next_gap >= CLAUSE_PAUSE_SECONDS):
             should_break = True
         elif next_gap >= 1.2:
             should_break = True

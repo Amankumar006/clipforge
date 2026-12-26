@@ -48,6 +48,7 @@ class Settings:
     whisper_model: str = "whisper-large-v3-turbo"
     captions_enabled: bool = True
     ffmpeg_path: str = ""
+    video_encoder: str = "auto"
     caption_font: str = "Helvetica Neue"
     caption_font_size: int = 76
     caption_outline: int = 6
@@ -120,11 +121,11 @@ class Settings:
 
     @property
     def max_chunk_prompt_tokens(self) -> int:
-        return max(1000, self.groq_tpm_limit - self.chunk_completion_reserve)
+        return self.groq_tpm_limit - self.chunk_completion_reserve
 
     @property
     def max_rank_prompt_tokens(self) -> int:
-        return max(1000, self.groq_tpm_limit - self.rank_completion_reserve)
+        return self.groq_tpm_limit - self.rank_completion_reserve
 
     @property
     def cache_settings_key(self) -> str:
@@ -152,6 +153,7 @@ class Settings:
             groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
             whisper_model=os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip(),
             captions_enabled=_parse_bool(os.getenv("CAPTIONS_ENABLED"), True),
+            video_encoder=os.getenv("VIDEO_ENCODER", "auto").strip(),
             ffmpeg_path=os.getenv("FFMPEG_PATH", "").strip(),
             caption_font=os.getenv("CAPTION_FONT", "Helvetica Neue").strip() or "Helvetica Neue",
             smart_framing=_parse_bool(os.getenv("SMART_FRAMING"), True),

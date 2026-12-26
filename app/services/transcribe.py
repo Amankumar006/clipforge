@@ -8,6 +8,7 @@ from app.config import Settings
 from app.models import AudioChunk, Segment, Transcript, Word
 from app.utils.cache import CacheStore, read_json, write_json_atomic
 from app.utils.groq_client import GroqClient, StatusCallback
+from app.utils.transcript import parse_transcript
 
 MANIFEST_NAME = "segments.json"
 
@@ -22,49 +23,6 @@ def _save_manifest(work_dir: Path, valid_chunks: list[AudioChunk], cache: CacheS
         for c in valid_chunks
     ]
     write_json_atomic(_manifest_path(work_dir, cache), entries)
-
-
-def segments_from_payload(payload: dict, offset: float, end_time: float) -> list[Segment]:
-    segments: list[Segment] = []
-    raw_segments = payload.get("segments")
-    if isinstance(raw_segments, list) and raw_segments:
-        for seg in raw_segments:
-            if not isinstance(seg, dict):
-                continue
-            text = str(seg.get("text", "")).strip()
-            if not text:
-                continue
-            start = round(offset + float(seg["start"]), 3)
-            end = round(offset + float(seg["end"]), 3)
-            if end > start:
-                segments.append(Segment(start=start, end=end, text=text))
-    else:
-        text = str(payload.get("text", "")).strip()
-        if text and end_time > offset:
-            segments.append(Segment(start=round(offset, 3), end=round(end_time, 3), text=text))
-    return segments
-
-
-def words_from_payload(payload: dict, offset: float) -> list[Word]:
-    words: list[Word] = []
-    raw_words = payload.get("words")
-    if not isinstance(raw_words, list):
-        return words
-    for item in raw_words:
-        if not isinstance(item, dict):
-            continue
-        text = str(item.get("word", "")).strip()
-        if not text:
-            continue
-        try:
-            start = round(offset + float(item["start"]), 3)
-            end = round(offset + float(item["end"]), 3)
-        except (KeyError, TypeError, ValueError):
-            continue
-        if end < start:
-            end = start
-        words.append(Word(start=start, end=end, word=text))
-    return words
 
 
 def load_full_cached_transcript(
@@ -94,10 +52,11 @@ def load_full_cached_transcript(
         try:
             offset = float(entry["start"])
             end_time = float(entry["end"])
+            parsed = parse_transcript(payload, offset, end_time, require_words=require_words)
         except (KeyError, TypeError, ValueError):
             return None
-        segments.extend(segments_from_payload(payload, offset, end_time))
-        words.extend(words_from_payload(payload, offset))
+        segments.extend(parsed.segments)
+        words.extend(parsed.words)
     return Transcript(segments=segments, words=words)
 
 
@@ -135,6 +94,7 @@ def transcribe_chunks(
         payload = cache.load_transcript(
             work_dir, chunk.path.stem, require_words=require_words, expected_prompt=whisper_prompt
         )
+        fresh = payload is None
         if payload is not None:
             if on_stage is not None:
                 on_stage(f"{base_stage} (cached)")
@@ -154,8 +114,10 @@ def transcribe_chunks(
                 prompt=whisper_prompt,
                 on_status=on_status,
             )
+        parsed = parse_transcript(payload, chunk.start, chunk.end, require_words=require_words)
+        if fresh:
             cache.save_transcript(work_dir, chunk.path.stem, payload, prompt=whisper_prompt)
-        segments.extend(segments_from_payload(payload, chunk.start, chunk.end))
-        words.extend(words_from_payload(payload, chunk.start))
+        segments.extend(parsed.segments)
+        words.extend(parsed.words)
 
     return Transcript(segments=segments, words=words)

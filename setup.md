@@ -12,7 +12,7 @@ ClipForge runs as a local, single-user studio inside one repository:
 
 | Component | Path | Purpose |
 | --- | --- | --- |
-| Backend API | `app/main.py` | FastAPI server (jobs, file serving, saved-job library, YouTube OAuth & resumable uploads) |
+| Backend API | `app/main.py`, `app/application.py`, `app/routes/` | FastAPI server (jobs, file serving, saved-job library, YouTube OAuth & resumable uploads) |
 | Pipeline | `app/pipeline.py` | Sequential pipeline: download → audio split → Groq Whisper → clip selection → FFmpeg render |
 | Face Model | `app/assets/face_detection_yunet_2023mar.onnx` | Local YuNet ONNX model used for 2 FPS smart 9:16 face-tracking crops |
 | Frontend UI | `frontend/` | Vite + React + TypeScript UI for generating, previewing, downloading, and scheduling Shorts |
@@ -24,11 +24,11 @@ ClipForge runs as a local, single-user studio inside one repository:
 
 | Requirement | Notes |
 | --- | --- |
-| **OS** | **macOS** is supported out of the box (`app/services/render.py` uses the `h264_videotoolbox` hardware encoder). See [Linux / Windows Note](#linux--windows-note) if running elsewhere. |
+| **OS** | **macOS** supports auto-selection of VideoToolbox or libx264. See [Linux / Windows Note](#linux--windows-note) if running elsewhere. |
 | **Python 3.10+** | Developed and tested on Python **3.12**. |
-| **Node.js 18+** | Required for the Vite frontend **and** used by `yt-dlp` as a JavaScript runtime (`deno`, `node`, `bun`, or `quickjs` are auto-detected). |
+| **Node.js 20.19+ (20.x) or 22.12+** | Required for the Vite frontend **and** used by `yt-dlp` as a JavaScript runtime (`deno`, `node`, `bun`, or `quickjs` are auto-detected). |
 | **FFmpeg with `libass` + `ffprobe`** | Required for burned-in ASS captions (`ass` filter) and media probing. |
-| **Groq API Key** | Free-tier account works for transcription (`whisper-large-v3-turbo`) and clip ranking (`openai/gpt-oss-120b`). |
+| **Groq API Key** | Check your account limits for transcription (`whisper-large-v3-turbo`) and clip ranking (`openai/gpt-oss-120b`). |
 | **Google Cloud Project** | *Optional* — required only for connecting YouTube channels and uploading/scheduling directly from the UI. |
 
 ### Install FFmpeg (macOS)
@@ -63,7 +63,7 @@ node --version
 ### Backend
 
 ```bash
-git clone <your-repo-url> clipforge
+git clone https://github.com/Amankumar006/clipforge.git
 cd clipforge
 
 python3 -m venv .venv
@@ -81,7 +81,7 @@ ls -lh app/assets/face_detection_yunet_2023mar.onnx
 ### Frontend
 
 ```bash
-npm --prefix frontend install
+npm --prefix frontend ci
 ```
 
 ---
@@ -101,7 +101,7 @@ npm --prefix frontend install
 Copy `.env.example` to `.env` in the backend root:
 
 ```bash
-cp .env.example .env
+cp -n .env.example .env
 ```
 
 Edit `.env` with your local values:
@@ -150,6 +150,7 @@ SMART_FRAMING=true
 | `MAX_MINUTES` | `60` | Maximum allowed source video duration (1s container tolerance applied) |
 | `CAPTIONS_ENABLED` | `true` | Default burned-in caption setting (can also be toggled in the UI or per job) |
 | `SMART_FRAMING` | `true` | Enables local YuNet face tracking + scene cuts + blurred fallback |
+| `VIDEO_ENCODER` | `auto` | Test VideoToolbox, then libx264. Set `libx264` to force software encoding for clips and branded copies. |
 | `FFMPEG_PATH` | *(auto-detected)* | Explicit path to a `libass`-enabled FFmpeg binary |
 | `CAPTION_FONT` | `Helvetica Neue` | Font name written into generated ASS subtitle files |
 | `BASE_URL` | `http://localhost:8000` | Base URL used in returned clip `file_url` links and default redirect URI |
@@ -220,13 +221,9 @@ To fix this properly:
 4. Enter the Google account email address for **every** account that owns or manages a YouTube channel you plan to connect (e.g., `<your-channel-owner>@gmail.com`).
 5. Click **Save** and confirm each email appears in the **Test users** list.
 
-#### Publishing Status Trade-offs
+#### OAuth testing
 
-| Mode | User Limit | Refresh Token Lifetime | Notes |
-| --- | --- | --- | --- |
-| **Testing** *(recommended for local use)* | Up to 100 listed test users | **Expires every 7 days** | No public verification required. Re-click **Connect** once a week when tokens expire. |
-| **In production (unverified)** | Up to 100 users | Does not expire after 7 days | Shows an *"unverified app"* warning screen during sign-in; avoid unless you understand the risks. |
-| **In production (verified)** | Public scale | Does not expire after 7 days | Required for >100 users. Because `youtube.upload` is a sensitive/restricted scope, Google requires app verification, a demo video, privacy policy, and potentially a security assessment (e.g., CASA). |
+Keep local development in testing mode. Reconnect if a testing token expires. Before distributing a hosted integration, review [Google's OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies) and [YouTube API policies](https://developers.google.com/youtube/terms/developer-policies). Each installation should use its own credentials.
 
 ### Step 5.5 — Create a Web Application OAuth Client & Redirect URI
 
@@ -245,11 +242,11 @@ To fix this properly:
 
 ### Step 5.6 — Store the Downloaded JSON Safely
 
-Move the downloaded file out of `~/Downloads` into `.secrets/` with owner-only permissions so no unprotected copy remains in your Downloads folder:
+Replace the example filename below with the exact downloaded name. Move that one file out of `~/Downloads` into `.secrets/` with owner-only permissions so no unprotected copy remains in your Downloads folder:
 
 ```bash
 mkdir -p -m 700 .secrets
-mv ~/Downloads/client_secret_*.json .secrets/google_client_secret.json
+mv -i ~/Downloads/client_secret_REPLACE_WITH_YOUR_FILENAME.json .secrets/google_client_secret.json
 chmod 600 .secrets/google_client_secret.json
 ```
 
@@ -270,7 +267,7 @@ You have two options:
 1. **One Google Cloud project for multiple channels:**
    - Add each channel owner's Google email under **Audience → Test users** (Step 5.4).
    - Click **Connect YouTube** / **Add channel** in ClipForge; Google's account and channel picker opens (`prompt=consent select_account`), letting you choose a different Google account or Brand Account each time.
-2. **Separate Google Cloud project per channel** (isolates each channel's API upload bucket of 100 uploads/day):
+2. **Multiple OAuth clients** for separately administered projects. Use the matching client for each account. Respect the applicable API quotas.
    - Repeat Steps 5.1–5.5 for the second project (same redirect URI: `http://localhost:8000/youtube/callback`).
    - Save the second JSON file as `.secrets/<channel_key>_client_secret.json` (for example, `.secrets/channel_two_client_secret.json`) with `chmod 600`.
    - Optionally add friendly button labels in `.secrets/oauth_labels.json` (`chmod 600`):
@@ -282,7 +279,7 @@ You have two options:
      }
      ```
 
-   - ClipForge automatically discovers `.secrets/google_client_secret.json` (key `default`) plus every `.secrets/*_client_secret.json` file, shows a separate **Connect `<Label>`** button for each unconnected client, and records each channel's `client_key` in `.secrets/youtube_tokens.json` so token refreshes and uploads always use the matching Google Cloud project.
+   - ClipForge automatically discovers `.secrets/google_client_secret.json` (key `default`) plus every `.secrets/*_client_secret.json` file, shows a separate connection button for each client, and records each channel's `client_key` in `.secrets/youtube_tokens.json` so token refreshes and uploads always use the matching Google Cloud project.
 
 ---
 
@@ -294,13 +291,15 @@ Open two terminals from the repository root.
 
 ```bash
 source .venv/bin/activate
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
+
+Access logging is disabled here to keep OAuth callback parameters out of terminal output.
 
 ### Terminal 2 — Frontend (Vite)
 
 ```bash
-npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173
+npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
 ```
 
 Open **`http://localhost:5173/`** in your browser.
@@ -322,7 +321,7 @@ With YouTube OAuth JSON installed, `/youtube/status` returns `"configured": true
 2. In the top-right header, click **Connect YouTube** (or **Connect `<Label>`** if multiple OAuth clients are configured).
    - If OAuth credentials are not found, clicking **Connect YouTube** opens the setup panel with your exact redirect URI and `.secrets/google_client_secret.json` path, plus a **Re-check** button.
 3. Choose the Google account and specific YouTube channel (or Brand Account) you want to connect.
-4. If Google displays **"Google hasn't verified this app"**, click **Continue** (expected for your own local Testing-mode app).
+4. Check the app identity and requested permissions. Stop if the consent screen is unexpected or you do not recognize the OAuth client.
 5. Review and approve the requested permissions (`youtube.upload` and `youtube.readonly`).
 6. Google redirects back to `http://localhost:8000/youtube/callback`, which exchanges the authorization code using **PKCE (`S256`)**, verifies the CSRF `state` token, fetches channel details, writes tokens atomically to `.secrets/youtube_tokens.json` (`0600` permissions), and redirects back to `http://localhost:5173/?youtube=connected&channel=<title>`.
 7. Your connected channel pill (avatar, name, handle) appears in the header. Click `×` on a pill to revoke and disconnect it locally.
@@ -342,7 +341,7 @@ ClipForge ships with a generic `profiles.example.json` (no personal channels or 
 
 ```bash
 mkdir -p -m 700 .secrets
-cp profiles.example.json .secrets/channel_profiles.json
+cp -n profiles.example.json .secrets/channel_profiles.json
 chmod 600 .secrets/channel_profiles.json
 ```
 
@@ -373,10 +372,12 @@ Each profile entry lets you customize:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/jobs` | Queue a clip job (`url`, optional `captions`, `prompt_names`, `caption_corrections`) |
+| `GET` | `/jobs/defaults/config` | Server caption and framing defaults |
+| `GET` | `/jobs` | Recent clip jobs, including active and interrupted jobs |
+| `POST` | `/jobs` | Queue a clip job (`url`, optional `framing`, `captions`, `prompt_names`, `caption_corrections`) |
 | `GET` | `/jobs/{job_id}` | Poll job status, active stage, rate-limit notes, and generated clips |
 | `GET` | `/files/{job_id}/{name}` | Stream/download a generated MP4 file |
-| `GET` | `/library/jobs` | List recent saved job folders in `jobs/` containing MP4 clips |
+| `GET` | `/library/jobs` | Completed exports, newest jobs first. Use `offset` and `limit` (default 20, maximum 100) |
 | `GET` | `/metadata/profiles` | List safe channel profile metadata (no secrets) |
 | `POST` | `/clips/metadata` | Generate or return cached Shorts titles, description, hashtags, tags, and pinned comment |
 | `GET` | `/youtube/status` | Check OAuth configuration, client labels, and connected channels (no secrets) |
@@ -386,6 +387,27 @@ Each profile entry lets you customize:
 | `POST` | `/youtube/upload` | Queue a background resumable upload/schedule from `jobs/<job_id>/<filename>` |
 | `GET` | `/youtube/uploads` | List tracked upload tasks and progress |
 | `GET` | `/youtube/uploads/{upload_id}` | Poll a single upload task |
+| `PATCH` | `/youtube/uploads/{upload_id}` | Edit queued or failed upload settings |
+| `POST` | `/youtube/uploads/{upload_id}/retry` | Retry a confirmed failure with an optional new time |
+| `GET` | `/youtube/channels/{channel_id}/scheduled` | Check the schedule and suggested slot |
+| `GET` | `/branding/profiles` | List branding presets |
+| `POST` | `/branding/profiles` | Save a preset and its chosen logo reference |
+| `POST` | `/branding/logos` | Store a new logo with a unique key |
+| `GET` | `/branding/logos/{logo_key}` | Read a logo PNG |
+| `POST` | `/branding/preview` | Preview a frame using export filters |
+| `POST` | `/branding/apply` | Queue a new branded copy |
+| `GET` | `/branding/jobs` | List recent renders |
+| `GET` | `/branding/jobs/{render_id}` | Read render progress |
+
+### Framing and recovery
+
+Select **Smart** for face tracking or **Center crop** for a fixed crop. Select **Full picture** to retain the entire image over a blurred background. Disable generated captions if subtitles are already visible. The API accepts `smart`, `center` and `full`. For new clips, Cinema Frame uses the original download and final cut, then reapplies generated captions. This replaces earlier graphic overlays. For legacy files without source references it uses the selected video, so a previous crop cannot be recovered.
+
+Selection targets 20–60 seconds. Sentence alignment may produce clips of 5–90 seconds. The final trim moves at most two seconds, stays inside that range and respects the source end.
+
+Use one backend process. Clip and branding histories retain active jobs and the last 100 terminal records per queue. Restart marks interrupted work as failed. Check **Recent activity** after reloading. Reconnect after a polling outage to refresh progress without starting a new job.
+
+If the server cannot confirm the final upload, check the channel in YouTube Studio before starting another upload. Retrying that entry is disabled to prevent duplicates. Failed local reservations count toward spacing limits. Schedule guidance flags partial remote history when the channel has more than 25 uploads.
 
 ### Per-Video Whisper Prompt & Caption Corrections
 
@@ -405,6 +427,8 @@ When submitting directly via `POST /jobs`, you can pass optional glossary fields
 ### Frontend Build & Typecheck
 
 ```bash
+.venv/bin/python -m unittest discover -s tests
+npm --prefix frontend test
 npm --prefix frontend run typecheck
 npm --prefix frontend run build
 npm --prefix frontend run lint
@@ -413,17 +437,17 @@ npm --prefix frontend run lint
 ### Caching & Disk Management
 
 - Downloads and per-chunk Whisper transcripts are cached under `cache/<video_id>/` (keyed by transcription settings hash); temporary audio chunks and temp files are removed automatically after each job.
-- Finished clips live in `jobs/<job_id>/` alongside `candidates.json` (useful for debugging clip selection and ranking). Delete old folders under `cache/` and `jobs/` whenever you want to reclaim disk space.
+- Keep the `.ready/` records and ASS files with each job. Temporary exports go into `.staging/`. New non-YouTube sources live in `source/`. Export names are immutable. Keep the original download for future Cinema Frame renders. Delete old folders only after checking that no jobs, uploads or future edits need them.
 
 ---
 
 ## 9. Linux / Windows Note
 
-Out of the box, `app/services/render.py` encodes with `-c:v h264_videotoolbox -b:v 6M` (macOS hardware acceleration). To run on Linux or Windows:
+Both export paths use the same FFmpeg binary and encoder settings. Auto mode runs a small test encode. If hardware initialization fails during rendering, ClipForge retries once with libx264. Filter and input errors remain visible.
 
 1. Install FFmpeg with `libass` (most distro packages include it) and a local font such as `fonts-dejavu-core` or `fonts-noto-core`.
 2. Set `CAPTION_FONT=DejaVu Sans` (or another installed font) in `.env`.
-3. Replace `"-c:v", "h264_videotoolbox", "-b:v", "6M"` in `app/services/render.py` with a CPU encoder such as `"-c:v", "libx264", "-preset", "veryfast", "-crf", "21"`.
+3. Set `VIDEO_ENCODER=libx264` in `.env` for CPU encoding. Keep `ffprobe` on PATH.
 
 ---
 
@@ -433,14 +457,14 @@ Out of the box, `app/services/render.py` encodes with `-c:v h264_videotoolbox -b
 | --- | --- |
 | `Error 403: access_denied` ("has not completed the Google verification process") | App is in **Testing** mode and your email is missing from **Test users**. Add every channel owner's email under **Google Auth Platform → Audience → Test users** and click **Save** (Step 5.4). |
 | `redirect_uri_mismatch` | The Authorized Redirect URI in Google Cloud Console does not exactly match `YOUTUBE_REDIRECT_URI` (default `http://localhost:8000/youtube/callback`, no trailing slash). |
-| `invalid_grant` / sign-in stops working after ~7 days | Expected for **Testing**-mode OAuth apps — Google expires refresh tokens after 7 days. Re-click **Connect** (or switch to Production mode if you understand the trade-offs in Step 5.4). |
-| `YouTube daily upload limit reached` (`uploadLimitExceeded`) | Channel-level anti-spam cap enforced by YouTube (stricter on new/small channels). Wait 24 hours before uploading again. |
-| `YouTube API daily quota exceeded` (`quotaExceeded`) | Google Cloud project hit its daily YouTube API limit (separate projects get separate buckets; see Step 5.7). |
+| `invalid_grant` / sign-in stops working after ~7 days | Testing credentials may have expired. Reconnect the intended account. |
+| `YouTube daily upload limit reached` (`uploadLimitExceeded`) | Check the channel's upload limit in YouTube Studio before retrying. |
+| `YouTube API daily quota exceeded` (`quotaExceeded`) | Check project usage in Google Cloud. Wait for the quota to reset or request more quota. |
 | `Burned-in captions require FFmpeg with libass support` | Install `ffmpeg-full` (`brew install ffmpeg-full`), set `FFMPEG_PATH` in `.env`, or disable captions for the job. |
 | `yt-dlp` warning about missing JS runtime or HTTP `403` | Ensure `node` (or `deno`/`bun`/`quickjs`) is installed and on `PATH`, and upgrade `yt-dlp`: `source .venv/bin/activate && pip install -U yt-dlp`. |
 | `GROQ_API_KEY is not set` | Create `.env` from `.env.example`, set `GROQ_API_KEY`, and restart Uvicorn. |
 | `Face detection model not found` | Confirm `app/assets/face_detection_yunet_2023mar.onnx` exists, or set `SMART_FRAMING=false`. |
-| `h264_videotoolbox` encoder error | Running on non-macOS hardware; switch to `libx264` (see Section 9). |
+| `h264_videotoolbox` encoder error | Set `VIDEO_ENCODER=libx264` (see Section 9). |
 | Clips/channels don't load in the browser | Confirm backend is running on port `8000`, frontend is on `http://localhost:5173` (or `http://127.0.0.1:5173`), and `VITE_API_BASE` matches. |
 
 ---

@@ -1,9 +1,9 @@
 """Local 9:16 smart framing: 2 FPS face tracking, smoothing, scene cuts, and blur fallback."""
 from __future__ import annotations
 
-import math
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,6 +13,7 @@ import numpy as np
 from app.config import Settings
 from app.utils.ffmpeg import _read_tail, ffmpeg_lock, probe_video_dimensions
 
+SAMPLE_TIMEOUT = 120.0
 OUT_W = 1080
 OUT_H = 1920
 TARGET_ASPECT = 9.0 / 16.0
@@ -225,8 +226,17 @@ def _sample_and_detect(
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
+            bufsize=0,
             stderr=stderr_file,
         )
+        timed_out = threading.Event()
+
+        def expire():
+            timed_out.set()
+            proc.kill()
+
+        watchdog = threading.Timer(SAMPLE_TIMEOUT, expire)
+        watchdog.start()
         assert proc.stdout is not None
         try:
             idx = 0
@@ -280,7 +290,9 @@ def _sample_and_detect(
                 )
                 idx += 1
             proc.stdout.close()
-            rc = proc.wait(timeout=120.0)
+            rc = proc.wait()
+            if timed_out.is_set():
+                raise TimeoutError("FFmpeg frame sampling timed out")
             if rc != 0:
                 tail = _read_tail(stderr_file)
                 raise RuntimeError(tail or f"ffmpeg frame sampling failed with exit code {rc}")
@@ -288,6 +300,10 @@ def _sample_and_detect(
             proc.kill()
             proc.wait()
             raise
+        finally:
+            watchdog.cancel()
+            watchdog.join()
+            proc.stdout.close()
 
     return samples
 
@@ -579,15 +595,10 @@ def _keyframes_to_expr(keyframes: list[tuple[float, float]]) -> str:
 def build_crop_x_expression(plan: FramingPlan) -> str:
     default_x = f"{max(0.0, (plan.src_w - plan.crop_w) * 0.5):.1f}"
     crop_shots = [s for s in plan.shots if s.mode == "crop"]
-    if not crop_shots:
-        return default_x
-    if len(crop_shots) == 1:
-        return _keyframes_to_expr(crop_shots[0].keyframes)
-    segments = [(s.end_s, _keyframes_to_expr(s.keyframes)) for s in crop_shots]
-    return _balanced_if_tree(segments, default_x)
+    return _crop_expr_for_shots(crop_shots, default_x)
 
 
-def _blur_branch_filter(input_label: str, output_label: str, suffix: str = "") -> str:
+def blur_branch_filter(input_label: str, output_label: str, suffix: str = "") -> str:
     # Blur at 1/4 resolution (270x480) then upscale for smooth bokeh at much lower CPU cost.
     return (
         f"[{input_label}]split=2[bgs{suffix}][fgs{suffix}];"
@@ -641,7 +652,7 @@ def build_framing_filter(plan: FramingPlan, *, ass_filename: str | None = None) 
         return vf, False
 
     if modes == {"blur"}:
-        fc = f"{_blur_branch_filter('0:v', 'framed')};[framed]null{ass_suffix}[v]"
+        fc = f"{blur_branch_filter('0:v', 'framed')};[framed]null{ass_suffix}[v]"
         return fc, True
 
     # Mixed crop + blur runs: trim first so blur only executes on blur-interval frames.
@@ -664,7 +675,7 @@ def build_framing_filter(plan: FramingPlan, *, ass_filename: str | None = None) 
             )
         else:
             parts.append(f"[in{i}]{trim_expr},setpts=PTS-STARTPTS[{trimmed_label}]")
-            parts.append(_blur_branch_filter(trimmed_label, seg_label, suffix=f"_{i}"))
+            parts.append(blur_branch_filter(trimmed_label, seg_label, suffix=f"_{i}"))
 
     parts.append(f"{''.join(seg_labels)}concat=n={len(runs)}:v=1:a=0[framed]")
     if ass_filename:

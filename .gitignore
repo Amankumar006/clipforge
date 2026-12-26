@@ -28,3 +28,33 @@ frontend/.env.*
 
 # OS metadata
 .DS_Store
+
+# Local production notes, source research and promotional work
+/PROJECT_MEMORY.md
+/research/
+/promo/
+
+# Keep credentials, profile data and media out of release commits
+*_client_secret.json
+upload_queue.json
+oauth_labels.json
+channel_profiles.json
+branding_profiles.json
+*.pem
+*.p12
+*.key
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.mp3
+*.wav
+*.ass
+*.srt
+*.vtt
+*.log
+*.sqlite*
+.venv*/
+.pytest_cache/
+.ruff_cache/
+.coverage

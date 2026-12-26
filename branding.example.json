@@ -13,5 +13,13 @@
     "kicker": "SERIES  ·  EP 01",
     "accent_hex": "#92E0F5",
     "glow_hex": "#46B4DC"
+  },
+  "cinema": {
+    "label": "Cinema Frame",
+    "mode": "cinema_frame",
+    "kicker": "SCENE NOTES",
+    "handle": "@YourChannel",
+    "accent_hex": "#92E0F5",
+    "glow_hex": "#46B4DC"
   }
 }

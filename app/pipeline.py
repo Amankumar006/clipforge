@@ -1,9 +1,9 @@
 """Pipeline orchestration: runs stages in order and guarantees temp/chunk cleanup."""
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import TypeVar
 
 from app.config import Settings
@@ -48,6 +48,7 @@ def run_pipeline(
     store: JobStore,
     cache: CacheStore,
     groq: GroqClient,
+    framing: str | None = None,
     captions_enabled: bool | None = None,
     prompt_names: list[str] | None = None,
     caption_corrections: dict[str, str] | None = None,
@@ -130,7 +131,6 @@ def run_pipeline(
                 ),
             )
             transcription_done = True
-            cache.cleanup_chunks(source.work_dir)
 
         if not transcript.segments:
             raise RuntimeError("No speech found in the transcript.")
@@ -166,6 +166,8 @@ def run_pipeline(
                 job_id,
                 settings,
                 words=transcript.words,
+                framing=framing,
+                video_id=source.video_id,
                 captions_enabled=use_captions,
                 caption_corrections=glossary.corrections,
                 source_duration=source.duration,
@@ -178,9 +180,13 @@ def run_pipeline(
         print(f"[{job_id}] Failed: {exc}", flush=True)
         store.fail(job_id, str(exc))
     finally:
-        cache.cleanup_temp(job_folder)
+        cleanup = [(cache.cleanup_temp, job_folder)]
         if source is not None:
-            cache.cleanup_temp(source.work_dir)
-            # Delete audio chunks once transcribed, or always for uncached non-YouTube jobs.
+            cleanup.append((cache.cleanup_temp, source.work_dir))
             if transcription_done or source.video_id is None:
-                cache.cleanup_chunks(source.work_dir)
+                cleanup.append((cache.cleanup_chunks, source.work_dir))
+        for action, directory in cleanup:
+            try:
+                action(directory)
+            except OSError:
+                logging.exception("Cleanup failed for job %s", job_id)

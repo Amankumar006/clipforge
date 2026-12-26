@@ -1,0 +1,145 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
+
+const require = createRequire(import.meta.url);
+
+// Compile isolated modules with the project's TypeScript compiler. No server or OAuth.
+function load(file, mocks = {}) {
+  const source = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    fileName: file,
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  const exports = {};
+  const resolve = (name) => mocks[name] ?? require(name);
+  new Function('exports', 'require', outputText)(exports, resolve);
+  return exports;
+}
+
+const publishing = load('publishing.ts');
+const { pollSequentially } = load('poll.ts');
+
+test('local time, midnight, daylight saving gap and emoji lengths', () => {
+  process.env.TZ = 'Asia/Kolkata';
+  assert.equal(publishing.futureIso('2027-01-01T00:00', 0), '2026-12-31T18:30:00.000Z');
+  assert.equal(publishing.futureIso('2027-01-01T00:00', Date.UTC(2027, 0, 1)), null);
+  process.env.TZ = 'America/New_York';
+  assert.equal(publishing.futureIso('2027-03-14T02:30', 0), null);
+  assert.equal(publishing.futureIso('2027-03-14T03:30', 0), '2027-03-14T07:30:00.000Z');
+  assert.equal(publishing.mobilePreview('😀'.repeat(40)).truncated, false);
+  assert.deepEqual(publishing.normalizeTags('#One, one, हिंदी, 😀,  two  words'), ['One', 'हिंदी', '😀', 'two words']);
+});
+
+test('polling recovers once and stops after a permanent outage', async () => {
+  let tries = 0;
+  const result = await new Promise((resolve, reject) => {
+    pollSequentially(async () => {
+      if (++tries === 1) throw Error('temporary');
+      return 'ready';
+    }, (row) => { resolve(row); return false; }, reject, 1);
+  });
+  assert.equal(result, 'ready');
+  tries = 0;
+  const lost = await new Promise((resolve) => {
+    pollSequentially(async () => { tries++; throw Error('404'); }, () => true, resolve, 1);
+  });
+  assert.equal(lost, '404');
+  assert.equal(tries, 4);
+});
+
+test('cancelling ignores in-flight responses', async () => {
+  let received = false;
+  const cancel = pollSequentially(async () => 1, () => { received = true; return false; }, assert.fail, 1);
+  cancel();
+  await Promise.resolve();
+  assert.equal(received, false);
+});
+
+// Exercise component event handlers with stable state and refs across manual renders.
+// This harness checks React wiring only. It does not emulate a browser's default actions.
+function component(name, props, api = {}) {
+  let index;
+  const state = [];
+  const react = {
+    useState(initial) {
+      const key = index++;
+      if (!(key in state)) state[key] = typeof initial === 'function' ? initial() : initial;
+      return [state[key], (next) => {
+        state[key] = typeof next === 'function' ? next(state[key]) : next;
+      }];
+    },
+    useRef(value) { return react.useState({ current: value })[0]; },
+    useEffect() {},
+    useCallback(fn) { return fn; },
+    useMemo(fn) { return fn(); },
+  };
+  const render = load('components/' + name + '.tsx', {
+    react, '@/hooks/useLatestRequest': load('hooks/useLatestRequest.ts', { react }),
+    '@/publishing': publishing, '@/api': api, './SchedulePicker': { SchedulePicker: () => null },
+  })[name];
+  function flatten(el) {
+    if (Array.isArray(el)) return el.flatMap(flatten);
+    return el?.props ? [el, ...flatten(el.props.children)] : [];
+  }
+  const nodes = () => { index = 0; return flatten(render(props)); };
+  const button = (label) => nodes().find((n) => n.type === 'button' &&
+    [n, ...flatten(n)].some((part) => [part.props.children].flat().includes(label)));
+  return { nodes, button };
+}
+
+test('draft fields have no implicit submit and only the explicit click publishes once', async () => {
+  const calls = [];
+  const drafts = [];
+  const pending = [];
+  const { nodes, button } = component('ScheduleModal', {
+    clip: { title: 'Initial', filename: 'test.mp4', job_id: 'job' },
+    channels: [{ id: 'A', title: 'First' }, { id: 'B', title: 'Second' }],
+    onSubmit: async (request) => { calls.push(request); }, onClose() {},
+  }, {
+    generateClipMetadata: (request) => {
+      drafts.push(request);
+      return new Promise((resolve) => pending.push(resolve));
+    },
+  });
+  const inputs = nodes().filter((n) => n.props.id?.startsWith('pkg-'));
+  assert.equal(inputs.length, 3);
+  assert.ok(nodes().every((n) => n.type !== 'form' && n.props.type !== 'submit' && !n.props.onSubmit));
+  for (const field of inputs) {
+    field.props.onChange({ target: { value: 'context' } });
+    field.props.onKeyDown?.({ key: 'Enter' });
+  }
+  assert.equal(calls.length, 0);
+  button('Generate draft').props.onClick();
+  button('Second').props.onClick();
+  pending[0]({ top_titles: [{ text: 'Stale' }], tags: [] });
+  await Promise.resolve();
+  assert.equal(nodes().find((n) => n.props.id === 'yt-title').props.value, 'Initial');
+  button('Generate draft').props.onClick();
+  assert.equal(drafts[1].channel_id, 'B');
+  assert.equal(drafts[1].profile_key, null);
+  pending[1]({ top_titles: [], all_titles: [], warnings: [], tags: [] });
+  await Promise.resolve();
+  const publish = button('Upload & Schedule');
+  assert.equal(publish.props.disabled, false);
+  publish.props.onClick();
+  publish.props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].channel_id, 'B');
+  assert.equal(calls[0].privacy_status, 'private');
+});
+
+test('a ninth failed upload is actionable, unconfirmed outcomes cannot be retried', () => {
+  const uploads = Array.from({ length: 9 }, (_, i) => ({
+    upload_id: String(i), status: i === 8 ? 'failed' : 'completed',
+  }));
+  let retried;
+  const { button } = component('UploadQueuePanel', { uploads, onRetry: async (id) => { retried = id; } });
+  button('Show all').props.onClick();
+  button('Retry').props.onClick();
+  assert.equal(retried, '8');
+  uploads[8].needs_verification = true;
+  assert.equal(button('Retry'), undefined);
+});

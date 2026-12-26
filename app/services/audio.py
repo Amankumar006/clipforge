@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import os
 import re
 from pathlib import Path
@@ -32,7 +33,12 @@ def load_cached_chunks(chunks_dir: Path) -> list[AudioChunk] | None:
                 path = chunks_dir / name
                 if not path.is_file() or path.stat().st_size == 0:
                     return None
-                chunks.append(AudioChunk(path=path, start=float(start_s), end=float(end_s)))
+                start, end = float(start_s), float(end_s)
+                if not (0 <= start < end and math.isfinite(end)):
+                    return None
+                if chunks and start < chunks[-1].end - 0.001:
+                    return None
+                chunks.append(AudioChunk(path=path, start=start, end=end))
     except (OSError, ValueError):
         return None
     return chunks or None
@@ -90,6 +96,8 @@ def extract_audio_chunks(source: Path, work_dir: Path, settings: Settings, cache
             rows: list[tuple[str, float, float]] = []
             for path in files:
                 dur = probe_duration(path, timeout=settings.ffprobe_timeout_seconds)
+                if not math.isfinite(dur) or dur <= 0:
+                    raise RuntimeError(f"Invalid duration for {path.name}")
                 rows.append((path.name, offset, offset + dur))
                 offset += dur
             with segments_csv.open("w", encoding="utf-8", newline="") as fh:

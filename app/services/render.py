@@ -1,4 +1,4 @@
-"""Sequential vertical 1080x1920 clip rendering via VideoToolbox with smart framing and ASS captions."""
+"""Sequential vertical 1080x1920 clip rendering via FFmpeg with smart framing and ASS captions."""
 from __future__ import annotations
 
 import time
@@ -8,8 +8,13 @@ from pathlib import Path
 from app.config import Settings
 from app.models import RankedClip, Word
 from app.services.captions import generate_ass_file, refine_clip_end
-from app.services.framing import analyze_clip_framing, build_framing_filter
-from app.utils.ffmpeg import resolve_ffmpeg, run_ffmpeg
+from app.services.framing import (
+    analyze_clip_framing,
+    blur_branch_filter,
+    build_framing_filter,
+)
+from app.services.library import clip_url, identity, stage_export
+from app.utils.ffmpeg import encode_video, resolve_ffmpeg
 
 VERTICAL_FILTER = (
     "crop='min(iw,ih*9/16)':ih,"
@@ -25,6 +30,8 @@ def render_clips(
     job_id: str,
     settings: Settings,
     *,
+    framing: str | None = None,
+    video_id: str | None = None,
     words: list[Word] | None = None,
     captions_enabled: bool | None = None,
     smart_framing_enabled: bool | None = None,
@@ -34,9 +41,10 @@ def render_clips(
     on_clip: Callable[[dict], None] | None = None,
     clip_timings: list[dict] | None = None,
 ) -> list[dict]:
-    """Render selected clips strictly one at a time using h264_videotoolbox."""
+    """Render selected clips strictly one at a time using the configured encoder."""
     use_captions = settings.captions_enabled if captions_enabled is None else captions_enabled
     use_smart_framing = settings.smart_framing if smart_framing_enabled is None else smart_framing_enabled
+    mode = framing or ('smart' if use_smart_framing else 'center')
     ffmpeg_bin = resolve_ffmpeg(preferred_path=settings.ffmpeg_path, require_libass=use_captions)
     output_dir.mkdir(parents=True, exist_ok=True)
     rendered: list[dict] = []
@@ -45,10 +53,15 @@ def render_clips(
 
     for idx, clip in enumerate(picks, 1):
         name = f"clip{idx}.mp4"
+        if (output_dir / name).exists():
+            raise FileExistsError(f"Clip already exists: {name}")
         clip_start = clip.start
         clip_end, max_word_idx = refine_clip_end(
-            words, clip_start, clip.end, video_duration=source_duration
+            words, clip_start, clip.end, video_duration=source_duration,
+            max_drift=min(2.0, settings.max_snap_drift_seconds),
         )
+        if not 5 <= clip_end - clip_start <= 90:
+            raise ValueError("Final clip duration must be between 5 and 90 seconds")
         ass_name: str | None = None
         run_cwd: Path | None = None
         if use_captions and words:
@@ -69,7 +82,12 @@ def render_clips(
         is_complex = False
         analyze_s = 0.0
         plan_summary: dict | None = None
-        if use_smart_framing:
+        if mode == "full":
+            is_complex = True
+            filter_spec = blur_branch_filter("0:v", "base" if ass_name else "v")
+            if ass_name:
+                filter_spec += f";[base]ass={ass_name}[v]"
+        elif mode == "smart":
             if on_stage is not None:
                 on_stage(f"Analyzing framing for clip {idx}/{total}")
             t_analyze = time.perf_counter()
@@ -103,22 +121,23 @@ def render_clips(
             cmd.extend(["-filter_complex", filter_spec, "-map", "[v]", "-map", "0:a?"])
         else:
             cmd.extend(["-vf", filter_spec])
-        cmd.extend([
-            "-c:v",
-            "h264_videotoolbox",
-            "-b:v",
-            "6M",
-            "-c:a",
-            "aac",
-            str((output_dir / name).resolve()),
-        ])
+        cmd.extend(["-c:a", "aac"])
         t_encode = time.perf_counter()
-        run_ffmpeg(
-            cmd,
-            timeout=settings.ffmpeg_render_timeout_seconds,
-            cwd=run_cwd,
-            error_context=f"ffmpeg render {name}",
-        )
+        item = {
+            "title": clip.title, "start": clip_start, "end": clip_end,
+            "score": clip.score, "reason": clip.reason, "job_id": job_id, "filename": name,
+            "file_url": clip_url(settings, job_id, name),
+        }
+        meta = {**item, "origin": name, "video_id": video_id, "framing": mode,
+                "source_identity": identity(abs_source.stat()), "captions": ass_name}
+        if words and not ass_name:
+            # Keep actual cut context even when the user disables burned-in captions.
+            spoken = [w for i, w in enumerate(words) if clip_start <= w.start < clip_end
+                      and (max_word_idx is None or i <= max_word_idx)]
+            meta["transcript"] = " ".join(w.word for w in spoken)
+            meta["opening"] = " ".join(w.word for w in spoken if w.start < clip_start + 3)
+        with stage_export(output_dir / name, meta) as staged:
+            encode_video(cmd, staged, settings, cwd=run_cwd)
         encode_s = time.perf_counter() - t_encode
         if clip_timings is not None:
             clip_timings.append({
@@ -130,14 +149,6 @@ def render_clips(
                 "total_s": round(analyze_s + encode_s, 3),
                 "framing": plan_summary,
             })
-        item = {
-            "title": clip.title,
-            "start": clip_start,
-            "end": clip_end,
-            "score": clip.score,
-            "reason": clip.reason,
-            "file_url": f"{settings.base_url}/files/{job_id}/{name}",
-        }
         rendered.append(item)
         if on_clip is not None:
             on_clip(item)

@@ -84,6 +84,7 @@ export interface YouTubeUploadRecord {
   created_at?: string;
   updated_at?: string;
   attempts?: number;
+  needs_verification?: boolean;
 }
 
 export interface YouTubeUploadPatchRequest {
@@ -164,7 +165,7 @@ export interface ClipMetadataResponse {
   profile_key: string;
   profile_label: string;
   cached: boolean;
-  transcript_source: 'ass' | 'candidates_excerpt' | 'user_context';
+  transcript_source: 'ass' | 'timed_words' | 'candidates_excerpt' | 'user_context';
   opening_excerpt: string;
   top_titles: TitleCandidate[];
   all_titles: TitleCandidate[];

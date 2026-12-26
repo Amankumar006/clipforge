@@ -24,16 +24,7 @@ function formatBytes(bytes?: number): string | null {
   return `${mb.toFixed(1)} MB`;
 }
 
-function formatShortTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
+import { formatWhen } from '@/publishing';
 
 interface ClipCardProps {
   clip: Clip;
@@ -127,7 +118,7 @@ export function ClipCard({ clip, upload, onBrand, onSchedule }: ClipCardProps) {
                 <span className="flex items-center gap-1.5 font-medium">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                   {upload.publish_at
-                    ? `Scheduled ${formatShortTime(upload.publish_at)}`
+                    ? `Scheduled ${formatWhen(upload.publish_at)}`
                     : `Uploaded (${upload.privacy_status})`}
                 </span>
                 {upload.video_url && (

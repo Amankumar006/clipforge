@@ -23,8 +23,10 @@ from app.models import (
     ClipMetadataResponse,
     TitleCandidateOutput,
 )
-from app.utils.cache import read_json, write_json_atomic
+from app.services.library import resolve_clip
+from app.utils.cache import merge_json, read_json
 from app.utils.groq_client import GroqAPIError, GroqClient
+from app.utils.text import letters, normalize_tags, text_key
 
 PROMPT_VERSION = "shorts-pkg-v2"
 MOBILE_TITLE_PREVIEW_CHARS = 40
@@ -44,7 +46,7 @@ ASS_DIALOGUE_RE = re.compile(
     r"^Dialogue:\s*\d+,(\d+:\d+:\d+(?:\.\d+)?),(\d+:\d+:\d+(?:\.\d+)?),[^,]*,[^,]*,\d+,\d+,\d+,[^,]*,(.*)$"
 )
 ASS_OVERRIDE_RE = re.compile(r"\{[^}]*\}")
-HASHTAG_RE = re.compile(r"#([A-Za-z0-9_]+)")
+HASHTAG_RE = re.compile(r"#([^#\s,.;:!?，。！？]+)")
 CAP_WORD_RE = re.compile(r"\b[A-Z][A-Za-z0-9'-]{2,}\b")
 NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
 
@@ -144,6 +146,11 @@ class ChannelProfile:
     def fingerprint(self) -> str:
         payload = {
             "key": self.key,
+            "label": self.label,
+            "channel": self.channel_id,
+            "category": self.default_category_id,
+            "language": self.default_language,
+            "audio_language": self.default_audio_language,
             "niche": self.niche,
             "tone": self.tone,
             "footer": self.footer_template,
@@ -171,7 +178,7 @@ class ChannelProfile:
 
 @dataclass(frozen=True)
 class ClipTranscriptContext:
-    source: Literal["ass", "candidates_excerpt", "user_context"]
+    source: Literal["ass", "timed_words", "candidates_excerpt", "user_context"]
     opening_text: str
     full_text: str
     warnings: list[str] = field(default_factory=list)
@@ -388,7 +395,7 @@ def clean_title(text: str, *, banned_phrases: tuple[str, ...]) -> tuple[str, lis
     cleaned = _clean_line(text).strip("\"'“”")
     # Remove inline hashtags from titles (keeps mobile display clean).
     if "#" in cleaned:
-        cleaned = _clean_line(re.sub(r"#[A-Za-z0-9_]+", "", cleaned))
+        cleaned = _clean_line(re.sub(r"#[^#\s,.;:!?，。！？]+", "", cleaned))
         notes.append("Removed hashtag(s) from title.")
     cleaned = re.sub(r"\s*[:|\-–—]\s*$", "", cleaned).strip()
     if len(cleaned) > MAX_TITLE_CHARS:
@@ -443,7 +450,7 @@ def find_grounding_warnings(title: str, grounded_corpus: str) -> list[str]:
 
 def _split_tag_parts(raw: str) -> list[str]:
     spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw.replace("_", " ").replace("-", " "))
-    return [p.lower() for p in re.findall(r"[A-Za-z0-9]+", spaced)]
+    return text_key(spaced).split()
 
 
 def find_tag_grounding_warnings(
@@ -460,8 +467,8 @@ def find_tag_grounding_warnings(
         profile.label,
         " ".join(profile.default_hashtags),
     ])
-    corpus_alnum = re.sub(r"[^a-z0-9]+", "", allowed_corpus.lower())
-    corpus_tokens = set(re.findall(r"[a-z0-9]+", allowed_corpus.lower()))
+    corpus_alnum = letters(allowed_corpus.casefold())
+    corpus_tokens = set(text_key(allowed_corpus).split())
     skip_words = set(GENERIC_TAG_WORDS)
     skip_words.update(h.lower() for h in profile.default_hashtags)
     skip_words.update(COMMON_TITLE_WORDS)
@@ -470,7 +477,7 @@ def find_tag_grounding_warnings(
     seen: set[str] = set()
 
     def _is_grounded(raw: str) -> bool:
-        flat = re.sub(r"[^a-z0-9]+", "", raw.lower())
+        flat = letters(raw.casefold())
         if not flat or flat in skip_words or flat in corpus_alnum:
             return True
         parts = _split_tag_parts(raw)
@@ -493,7 +500,7 @@ def find_tag_grounding_warnings(
             warnings.append(f"Verify hashtag '#{ht}' — not found in transcript or provided context.")
 
     for tag in tags:
-        key = tag.lower()
+        key = tag.casefold()
         if key in seen or f"#{key}" in seen:
             continue
         if not _is_grounded(tag):
@@ -510,13 +517,13 @@ def clean_hashtags(
     banned_phrases: tuple[str, ...],
 ) -> list[str]:
     """Normalize `#a#b` glitches, remove spammy filler, deduplicate, and cap at 3-5 tags."""
-    banned_tags = {re.sub(r"[^a-z0-9]", "", p.lower()) for p in banned_phrases}
+    banned_tags = {letters(p.casefold()) for p in banned_phrases}
     banned_tags.update({"viral", "fyp", "trending", "foryou", "foryoupage"})
     cleaned: list[str] = []
     seen: set[str] = set()
 
     def _add(token: str) -> None:
-        tag = re.sub(r"[^A-Za-z0-9_]", "", token).strip("_")
+        tag = letters(token, "_").strip("_")
         if not tag:
             return
         key = tag.lower()
@@ -550,24 +557,7 @@ def clean_tags(raw_tags: list[Any], *, banned_phrases: tuple[str, ...]) -> tuple
     """Deduplicate disambiguation tags and enforce YouTube's 500-char total limit."""
     banned_low = {p.lower() for p in banned_phrases}
     banned_low.update({"viral", "fyp", "trending"})
-    out: list[str] = []
-    seen: set[str] = set()
-    total_chars = 0
-
-    for item in raw_tags:
-        tag = _clean_line(str(item or "").lstrip("#"))
-        if not tag:
-            continue
-        key = tag.lower()
-        if key in seen or key in banned_low:
-            continue
-        cost = len(tag) + (1 if out else 0)
-        if total_chars + cost > MAX_TAGS_TOTAL_CHARS or len(out) >= MAX_TAGS_COUNT:
-            break
-        out.append(tag)
-        seen.add(key)
-        total_chars += cost
-    return out, total_chars
+    return normalize_tags(raw_tags, limit=MAX_TAGS_TOTAL_CHARS, max_count=MAX_TAGS_COUNT, excluded=banned_low)
 
 
 def compose_description(
@@ -579,7 +569,7 @@ def compose_description(
 ) -> str:
     """Build a clean, non-duplicated description: 2-line hook, single footer, spaced hashtags."""
     hook_clean = "\n".join(line.strip() for line in hook.strip().splitlines() if line.strip())
-    hook_clean = re.sub(r"#[A-Za-z0-9_]+", "", hook_clean)
+    hook_clean = re.sub(r"#[^#\s,.;:!?，。！？]+", "", hook_clean)
     hook_clean = "\n".join(_clean_line(line) for line in hook_clean.splitlines() if _clean_line(line))
 
     footer_lines: list[str] = []
@@ -636,7 +626,7 @@ def _select_top_distinct(ranked: list[dict[str, Any]], count: int = TOP_TITLE_CH
 
     # Pass 1: prefer distinct angles among highest-ranked items.
     for item in ranked:
-        norm = re.sub(r"[^a-z0-9]+", " ", item["text"].lower()).strip()
+        norm = text_key(item["text"])
         angle = item["angle"].lower()
         if norm in used_texts or angle in used_angles:
             continue
@@ -648,7 +638,7 @@ def _select_top_distinct(ranked: list[dict[str, Any]], count: int = TOP_TITLE_CH
 
     # Pass 2: fill remaining slots with best unique titles.
     for item in ranked:
-        norm = re.sub(r"[^a-z0-9]+", " ", item["text"].lower()).strip()
+        norm = text_key(item["text"])
         if norm in used_texts:
             continue
         chosen.append(item)
@@ -822,21 +812,26 @@ def generate_clip_metadata(
     groq: GroqClient,
 ) -> ClipMetadataResponse:
     """Generate (or return cached) grounded Shorts metadata for a clip inside `jobs/`."""
-    job_dir = (settings.jobs_dir / req.job_id).resolve()
-    clip_path = (job_dir / req.filename).resolve()
-    if settings.jobs_dir not in clip_path.parents or not clip_path.is_file():
-        raise MetadataError("Clip file not found.")
-    if clip_path.suffix.lower() != ".mp4":
-        raise MetadataError("Metadata generation requires an MP4 clip.")
+    try:
+        clip = resolve_clip(settings, req.job_id, req.filename)
+    except ValueError as exc:
+        raise MetadataError("Clip file not found.") from exc
+    job_dir = clip.path.parent
+    origin = clip.meta.get("origin", req.filename)
+    if not isinstance(origin, str) or Path(origin).name != origin:
+        raise MetadataError("Invalid clip origin.")
 
     _, profiles = load_channel_profiles(settings)
     profile = resolve_profile(profiles, profile_key=req.profile_key, channel_id=req.channel_id)
-    transcript_ctx = extract_clip_transcript(
-        job_dir,
-        req.filename,
-        user_context=req.context,
-        source_title=req.source_title,
-    )
+    if clip.meta.get("transcript"):
+        transcript_ctx = ClipTranscriptContext(
+            source="timed_words", opening_text=clip.meta["opening"],
+            full_text=clip.meta["transcript"][:MAX_TRANSCRIPT_CHARS], warnings=[],
+        )
+    else:
+        transcript_ctx = extract_clip_transcript(
+            job_dir, origin, user_context=req.context, source_title=req.source_title,
+        )
 
     cache_path = job_dir / "metadata.json"
     key = _cache_key(req, profile, transcript_ctx, settings.groq_model)
@@ -887,7 +882,7 @@ def generate_clip_metadata(
         text, lint_notes = clean_title(raw_text, banned_phrases=profile.banned_phrases)
         if not text:
             continue
-        norm = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+        norm = text_key(text)
         if norm in seen_texts:
             continue
         seen_texts.add(norm)
@@ -973,6 +968,8 @@ def generate_clip_metadata(
         generated_at=_utcnow_iso(),
     )
 
-    cache_store[key] = response.model_dump()
-    write_json_atomic(cache_path, cache_store)
+    try:
+        merge_json(cache_path, {key: response.model_dump()})
+    except (ValueError, OSError):
+        response.warnings.append("Could not update this clip's draft cache. Copy your edits before closing.")
     return response

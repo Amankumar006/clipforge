@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 import os
 import queue
 import re
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -23,8 +25,16 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from app.config import Settings
 from app.models import BrandingConfig, BrandingProfileEntry
-from app.utils.cache import read_json, write_json_atomic
-from app.utils.ffmpeg import probe_duration, probe_video_dimensions, resolve_ffmpeg, run_ffmpeg
+from app.services.library import clip_url, identity, number, resolve_clip, stage_export
+from app.utils.cache import CacheStore, merge_json, read_json
+from app.utils.ffmpeg import (
+    encode_video,
+    probe_duration,
+    probe_video_dimensions,
+    resolve_ffmpeg,
+    run_ffmpeg,
+)
+from app.utils.history import restore_history, save_history
 
 SAFE_KEY_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
@@ -326,7 +336,7 @@ def build_cinema_overlay(
     fg_h: int,
     fg_y: int,
 ) -> Image.Image:
-    """Render the approved EastVerse-style 9:16 cinema overlay (1080x1920 RGBA)."""
+    """Render a 9:16 cinema overlay (1080x1920 RGBA)."""
     canvas = Image.new("RGBA", (SW, SH), (0, 0, 0, 0))
     vid_y = fg_y * S
     vid_h = fg_h * S
@@ -463,13 +473,32 @@ def build_cinema_overlay(
     return canvas.resize((OUT_W, OUT_H), Image.Resampling.LANCZOS)
 
 
+def composition_filter(config: BrandingConfig, fg_w: int, fg_h: int, fg_y: int) -> str:
+    if config.mode == "cinema_frame":
+        return (
+            "[0:v]split=2[bg_src][fg_src];"
+            "[bg_src]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+            "boxblur=16:3,eq=brightness=-0.20:saturation=1.30,scale=1080:1920,setsar=1[bg];"
+            f"[fg_src]scale={fg_w}:{fg_h}:flags=lanczos,setsar=1[fg];"
+            f"[bg][fg]overlay={(OUT_W - fg_w) // 2}:{fg_y}[base];"
+            "[base][1:v]overlay=0:0[v]"
+        )
+    else:
+        return (
+            f"[0:v]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease,"
+            f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2,setsar=1[base];"
+            "[base][1:v]overlay=0:0[v]"
+        )
+
+
 class BrandingService:
     """Manages local branding profiles, logo PNGs, live previews, and serialized renders."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._lock = threading.Lock()
-        self._jobs: dict[str, dict[str, Any]] = {}
+        self._history = settings.jobs_dir / ".branding.json"
+        self._jobs = restore_history(self._history)
         self._queue: queue.Queue[tuple[str, Path, Path, BrandingConfig, int, int, int] | None] = queue.Queue()
         self._worker: threading.Thread | None = None
 
@@ -480,7 +509,15 @@ class BrandingService:
         self._queue.put(None)
         t.join(timeout=2.0)
 
+    def list_jobs(self):
+        with self._lock:
+            return [dict(job) for job in self._jobs.values()]
+
     def _ensure_worker(self) -> None:
+        with self._lock:
+            self._start_locked()
+
+    def _start_locked(self):
         if self._worker is not None and self._worker.is_alive():
             return
         self._worker = threading.Thread(target=self._run_worker, name="clipforge-branding", daemon=True)
@@ -509,21 +546,16 @@ class BrandingService:
 
     def save_profile(self, key_raw: str, config: BrandingConfig) -> BrandingProfileEntry:
         key = _safe_key(key_raw, "profile key")
-        local = read_json(self._settings.branding_profiles_path)
-        if not isinstance(local, dict):
-            local = {}
         clean = {k: v for k, v in config.model_dump().items() if k != "key"}
-        local[key] = clean
-        self._settings.branding_profiles_path.parent.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(self._settings.branding_profiles_path, local)
         try:
-            os.chmod(self._settings.branding_profiles_path, 0o600)
-        except OSError:
-            pass
+            merge_json(self._settings.branding_profiles_path, {key: clean})
+        except (OSError, ValueError) as exc:
+            raise BrandingError("Could not update branding profiles. Check the local file.") from exc
         return BrandingProfileEntry.model_validate({**clean, "key": key, "source": "local"})
 
     def save_logo(self, logo_key_raw: str, data_url: str) -> Path:
-        key = _safe_key(logo_key_raw, "logo key")
+        _safe_key(logo_key_raw, "logo key")
+        key = uuid.uuid4().hex
         raw_b64 = data_url.strip()
         if "," in raw_b64 and raw_b64.startswith("data:image/"):
             raw_b64 = raw_b64.split(",", 1)[1]
@@ -568,13 +600,32 @@ class BrandingService:
 
     # ── Clip resolution & overlay builder ──────────────────────────────────
 
-    def _resolve_clip(self, job_id: str, filename: str) -> Path:
-        clip_path = (self._settings.jobs_dir / job_id / filename).resolve()
-        if self._settings.jobs_dir not in clip_path.parents or not clip_path.is_file():
-            raise BrandingError("Clip file not found.")
-        if clip_path.suffix.lower() != ".mp4":
-            raise BrandingError("Branding requires an MP4 clip.")
-        return clip_path
+    def _input(self, job_id: str, filename: str, config: BrandingConfig):
+        try:
+            clip = resolve_clip(self._settings, job_id, filename)
+            meta = clip.meta
+            if config.mode == "cinema_frame" and meta.get("source_identity"):
+                video_id = meta.get("video_id")
+                source = (CacheStore(self._settings).source_path(video_id) if video_id
+                          else clip.path.parent / "source" / "input.mp4")
+                if list(identity(source.stat())) != meta["source_identity"]:
+                    raise BrandingError("Original source changed. Recreate this clip before framing.")
+                return clip, source, meta["start"], meta["end"] - meta["start"]
+            return clip, clip.path, 0.0, probe_duration(clip.path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise BrandingError(f"Cannot open clip or original source. {exc}") from exc
+
+    def _command(self, clip, source, start, config, geometry, overlay, preview_offset=0.0):
+        captions = clip.meta.get("captions") if source != clip.path else None
+        ff = resolve_ffmpeg(preferred_path=self._settings.ffmpeg_path, require_libass=bool(captions))
+        self._build_overlay(config, *geometry[1:]).save(overlay, format="PNG")
+        graph = composition_filter(config, *geometry)
+        if captions:
+            if not re.fullmatch(r"clip[0-9]+\.ass", captions):
+                raise BrandingError("Invalid caption file")
+            graph = graph.removesuffix("[v]") + f",setpts=PTS+{preview_offset}/TB,ass={captions},setpts=PTS-STARTPTS[v]"
+        return [ff, "-y", "-v", "error", "-ss", str(start), "-i", str(source),
+                "-i", str(overlay), "-filter_complex", graph, "-map", "[v]"]
 
     def _build_overlay(self, config: BrandingConfig, fg_h: int, fg_y: int) -> Image.Image:
         l_path = self.logo_path(config.logo_key)
@@ -591,37 +642,19 @@ class BrandingService:
         config: BrandingConfig,
         preview_time_s: float = 2.0,
     ) -> dict[str, Any]:
-        clip_path = self._resolve_clip(job_id, filename)
-        src_w, src_h = probe_video_dimensions(clip_path, timeout=self._settings.ffprobe_timeout_seconds)
-        dur = probe_duration(clip_path, timeout=self._settings.ffprobe_timeout_seconds)
-        t = max(0.0, min(max(0.0, dur - 0.1), preview_time_s))
-        fg_w, fg_h, fg_y = compute_frame_geometry(src_w, src_h)
-        ff = resolve_ffmpeg(require_libass=False)
-
-        # Extract a single JPEG/PNG frame via FFmpeg to compose accurately with Pillow.
-        import subprocess
-        import tempfile
+        clip, source, start, duration = self._input(job_id, filename, config)
+        src_w, src_h = probe_video_dimensions(source, timeout=self._settings.ffprobe_timeout_seconds)
+        t = max(0.0, min(max(0.0, duration - 0.1), preview_time_s))
+        geometry = compute_frame_geometry(src_w, src_h)
+        fg_w, fg_h, _ = geometry
         with tempfile.TemporaryDirectory() as tmp:
             raw_frame = Path(tmp) / "frame.png"
-            run_ffmpeg(
-                [ff, "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(clip_path), "-frames:v", "1", str(raw_frame)],
-                timeout=30.0,
-                error_context="preview frame extract",
-            )
-            frame = Image.open(raw_frame).convert("RGBA")
-
-        if config.mode == "cinema_frame":
-            bg = frame.resize((270, 480), Image.Resampling.BILINEAR).filter(ImageFilter.GaussianBlur(10))
-            bg_arr = np.array(bg, dtype=np.float32)
-            bg_arr[:, :, :3] = np.clip(bg_arr[:, :, :3] * 0.72, 0, 255)
-            base_img = Image.fromarray(bg_arr.astype(np.uint8), "RGBA").resize((OUT_W, OUT_H), Image.Resampling.BILINEAR)
-            fg_img = frame.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
-            base_img.alpha_composite(fg_img, ((OUT_W - fg_w) // 2, fg_y))
-        else:
-            base_img = frame.resize((OUT_W, OUT_H), Image.Resampling.LANCZOS)
-
-        overlay = self._build_overlay(config, fg_h, fg_y)
-        base_img.alpha_composite(overlay)
+            cmd = self._command(clip, source, start, config, geometry, Path(tmp) / "overlay.png", t)
+            try:
+                run_ffmpeg([*cmd, "-frames:v", "1", str(raw_frame)], cwd=clip.path.parent, timeout=30)
+                base_img = Image.open(raw_frame).convert("RGB")
+            except (OSError, RuntimeError) as exc:
+                raise BrandingError(f"Preview unavailable. {exc}") from exc
         thumb = base_img.convert("RGB").resize((540, 960), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         thumb.save(buf, format="PNG", optimize=True)
@@ -637,27 +670,26 @@ class BrandingService:
     # ── Non-destructive FFmpeg render queue ────────────────────────────────
 
     def enqueue_apply(self, job_id: str, filename: str, config: BrandingConfig) -> dict[str, Any]:
-        clip_path = self._resolve_clip(job_id, filename)
-        src_w, src_h = probe_video_dimensions(clip_path, timeout=self._settings.ffprobe_timeout_seconds)
-        fg_w, fg_h, fg_y = compute_frame_geometry(src_w, src_h)
+        clip, source, _, _ = self._input(job_id, filename, config)
+        clip_path = clip.path
+        fg_w, fg_h, fg_y = compute_frame_geometry(*probe_video_dimensions(source))
         suffix = "framed" if config.mode == "cinema_frame" else "wm"
-        base_stem = re.sub(r"_(framed|wm)$", "", clip_path.stem)
-        out_name = f"{base_stem}_{suffix}.mp4"
-        out_path = (clip_path.parent / out_name).resolve()
-
         render_id = uuid.uuid4().hex[:12]
+        out_name = f"{Path(clip.meta.get('origin', filename)).stem[:40]}_{suffix}_{render_id}.mp4"
+        out_path = clip_path.parent / out_name
         rec: dict[str, Any] = {
             "render_id": render_id,
             "status": "queued",
             "job_id": job_id,
             "source_filename": filename,
             "output_filename": out_name,
-            "file_url": f"{self._settings.base_url}/files/{job_id}/{out_name}",
+            "file_url": clip_url(self._settings, job_id, out_name),
             "mode": config.mode,
             "error": None,
         }
         with self._lock:
             self._jobs[render_id] = rec
+            save_history(self._history, self._jobs)
         self._ensure_worker()
         self._queue.put((render_id, clip_path, out_path, config, fg_w, fg_h, fg_y))
         return dict(rec)
@@ -677,6 +709,8 @@ class BrandingService:
                 with self._lock:
                     self._jobs[render_id]["status"] = "rendering"
                 self._perform_render(render_id, clip_path, out_path, config, fg_w, fg_h, fg_y)
+            except Exception:
+                logging.exception("Could not persist render state")
             finally:
                 self._queue.task_done()
 
@@ -690,49 +724,25 @@ class BrandingService:
         fg_h: int,
         fg_y: int,
     ) -> None:
-        import tempfile
         try:
-            ff = resolve_ffmpeg(require_libass=False)
-            overlay = self._build_overlay(config, fg_h, fg_y)
-            with tempfile.TemporaryDirectory() as tmp:
-                ov_png = Path(tmp) / "overlay.png"
-                overlay.save(ov_png, format="PNG")
-                if config.mode == "cinema_frame":
-                    fc = (
-                        "[0:v]split=2[bg_src][fg_src];"
-                        "[bg_src]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-                        "boxblur=16:3,eq=brightness=-0.20:saturation=1.30,scale=1080:1920,setsar=1[bg];"
-                        f"[fg_src]scale={fg_w}:{fg_h}:flags=lanczos,setsar=1[fg];"
-                        f"[bg][fg]overlay={(OUT_W - fg_w) // 2}:{fg_y}[base];"
-                        "[base][1:v]overlay=0:0[v]"
-                    )
-                else:
-                    fc = (
-                        f"[0:v]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=decrease,"
-                        f"pad={OUT_W}:{OUT_H}:(ow-iw)/2:(oh-ih)/2,setsar=1[base];"
-                        "[base][1:v]overlay=0:0[v]"
-                    )
-                tmp_out = out_path.with_suffix(".tmp.mp4")
-                run_ffmpeg(
-                    [
-                        ff, "-y",
-                        "-i", str(clip_path),
-                        "-i", str(ov_png),
-                        "-filter_complex", fc,
-                        "-map", "[v]",
-                        "-map", "0:a?",
-                        "-c:v", "h264_videotoolbox", "-b:v", "8M",
-                        "-c:a", "aac", "-b:a", "192k",
-                        "-movflags", "+faststart",
-                        str(tmp_out),
-                    ],
-                    timeout=self._settings.ffmpeg_render_timeout_seconds,
-                    error_context=f"brand render {out_path.name}",
-                )
-                os.replace(tmp_out, out_path)
+            clip, source, start, duration = self._input(clip_path.parent.name, clip_path.name, config)
+            meta = {**clip.meta, "parent": clip_path.name, "origin": clip.meta.get("origin", clip_path.name),
+                    "start": number(clip.meta.get("start")), "end": number(clip.meta.get("end")),
+                    "filename": out_path.name}
+            meta.pop("file_url", None)
+            if "source_identity" not in meta:
+                # Imported selections may have pre-trim timing. Preserve the start, measure the cut.
+                if meta["start"] is not None:
+                    meta["end"] = meta["start"] + duration
+            with stage_export(out_path, meta) as staged:
+                cmd = self._command(clip, source, start, config, (fg_w, fg_h, fg_y), staged.with_suffix(".png"))
+                cmd.extend(["-map", "0:a?", "-t", str(duration), "-c:a", "aac", "-b:a", "192k"])
+                encode_video(cmd, staged, self._settings, bitrate="8M", cwd=clip_path.parent)
             with self._lock:
                 self._jobs[render_id]["status"] = "completed"
         except Exception as exc:
             with self._lock:
-                self._jobs[render_id]["status"] = "failed"
-                self._jobs[render_id]["error"] = str(exc)
+                self._jobs[render_id].update(status="failed", error=str(exc))
+        finally:
+            with self._lock:
+                save_history(self._history, self._jobs)

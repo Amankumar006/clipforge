@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { futureIso, mobilePreview, nextSlotDate, normalizeTags, toLocalInputValue, formatWhen } from '@/publishing';
+import { useLatestRequest } from '@/hooks/useLatestRequest';
+import { SchedulePicker } from './SchedulePicker';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -19,13 +22,11 @@ import type {
   ClipMetadataResponse,
   TitleCandidate,
   YouTubeChannel,
-  YouTubeChannelScheduleResponse,
   YouTubePrivacy,
   YouTubeUploadRequest,
 } from '@/types';
-import { generateClipMetadata, getMetadataProfiles, getYouTubeChannelSchedule } from '@/api';
+import { generateClipMetadata, getMetadataProfiles } from '@/api';
 
-const MOBILE_PREVIEW_LIMIT = 40;
 const MAX_TAGS_TOTAL_CHARS = 500;
 
 const CATEGORIES = [
@@ -37,43 +38,6 @@ const CATEGORIES = [
   { id: '27', label: 'Education' },
   { id: '28', label: 'Science & Technology' },
 ];
-
-function toLocalInputValue(date: Date): string {
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
-}
-
-function nextSlotDate(dayOffset: number, hour: number, minute: number): Date {
-  const d = new Date();
-  d.setDate(d.getDate() + dayOffset);
-  d.setHours(hour, minute, 0, 0);
-  if (d.getTime() <= Date.now() + 5 * 60_000) {
-    d.setDate(d.getDate() + 1);
-  }
-  return d;
-}
-
-function mobilePreview(text: string): { text: string; truncated: boolean } {
-  const trimmed = text.trim();
-  if (trimmed.length <= MOBILE_PREVIEW_LIMIT) {
-    return { text: trimmed, truncated: false };
-  }
-  let cut = trimmed.slice(0, MOBILE_PREVIEW_LIMIT).trimEnd();
-  if (cut.includes(' ') && cut.length > MOBILE_PREVIEW_LIMIT - 12) {
-    cut = cut.slice(0, cut.lastIndexOf(' ')).trimEnd();
-  }
-  return { text: `${cut}…`, truncated: true };
-}
-
-function countTagsChars(tagsRaw: string): number {
-  const cleaned = tagsRaw
-    .split(',')
-    .map((t) => t.trim().replace(/^#/, ''))
-    .filter(Boolean);
-  return cleaned.join(',').length;
-}
 
 interface ScheduleModalProps {
   clip: Clip;
@@ -91,7 +55,7 @@ export function ScheduleModal({
   onSubmit,
 }: ScheduleModalProps) {
   const [channelId, setChannelId] = useState(channels[0]?.id ?? '');
-  const [title, setTitle] = useState(clip.title.slice(0, 100));
+  const [title, setTitle] = useState(Array.from(clip.title).slice(0, 100).join(''));
   const [description, setDescription] = useState(
     clip.reason ? `${clip.reason}\n\n#shorts` : '#shorts',
   );
@@ -106,7 +70,7 @@ export function ScheduleModal({
 
   // Shorts packaging state (reuses existing Groq client via /clips/metadata)
   const [profiles, setProfiles] = useState<ChannelProfileInfo[]>([]);
-  const [profileKey, setProfileKey] = useState('default');
+  const [profileKey, setProfileKey] = useState('');
   const [sourceTitle, setSourceTitle] = useState('');
   const [creatorCredit, setCreatorCredit] = useState('');
   const [extraContext, setExtraContext] = useState('');
@@ -119,50 +83,23 @@ export function ScheduleModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Live channel schedule & spacing diagnostics
-  const [scheduleData, setScheduleData] = useState<YouTubeChannelScheduleResponse | null>(null);
-  const [scheduleLoading, setScheduleLoading] = useState(false);
-  const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const draftRequests = useLatestRequest();
+  const edited = useRef(false);
+  const publishing = useRef(false);
+  const destination = channels.find((ch) => ch.id === channelId);
+  const automatic = profiles.find((p) => p.channel_id && p.channel_id === channelId);
+  const invalidateDraft = () => {
+    draftRequests.invalidate();
+    setGenerating(false);
+    setDraft(null);
+    setGenError(null);
+  };
 
   const tzLabel = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const tzOffsetMinutes = useMemo(() => -new Date().getTimezoneOffset(), []);
-  const liveMobile = useMemo(() => mobilePreview(title), [title]);
-  const tagsCharCount = useMemo(() => countTagsChars(tagsRaw), [tagsRaw]);
 
-  useEffect(() => {
-    if (!channelId || mode !== 'schedule') {
-      setScheduleData(null);
-      setScheduleError(null);
-      return;
-    }
-    const parsed = new Date(scheduleAt);
-    const candidateIso = !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : null;
-    let active = true;
-    const timer = setTimeout(() => {
-      setScheduleLoading(true);
-      setScheduleError(null);
-      void getYouTubeChannelSchedule(channelId, {
-        tzOffsetMinutes,
-        candidatePublishAt: candidateIso,
-      })
-        .then((res) => {
-          if (active) setScheduleData(res);
-        })
-        .catch((err) => {
-          if (active) {
-            setScheduleData(null);
-            setScheduleError(err instanceof Error ? err.message : 'Could not load schedule.');
-          }
-        })
-        .finally(() => {
-          if (active) setScheduleLoading(false);
-        });
-    }, 300);
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, [channelId, mode, scheduleAt, tzOffsetMinutes]);
+  const liveMobile = useMemo(() => mobilePreview(title), [title]);
+  const tags = useMemo(() => normalizeTags(tagsRaw), [tagsRaw]);
+  const tagsCharCount = Array.from(tags.join(',')).length;
 
   useEffect(() => {
     let active = true;
@@ -170,44 +107,54 @@ export function ScheduleModal({
       .then((res) => {
         if (!active) return;
         setProfiles(res.profiles);
-        const matched = res.profiles.find(
-          (p) => p.channel_id && p.channel_id === (channels[0]?.id ?? ''),
-        );
-        if (matched) setProfileKey(matched.key);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [channels]);
+  }, []);
 
   const handleSelectChannel = (nextId: string) => {
+    if (nextId === channelId) return;
+    if (edited.current && !window.confirm('Switch channels and reset the edited draft?')) return;
+    invalidateDraft();
     setChannelId(nextId);
-    const matched = profiles.find((p) => p.channel_id && p.channel_id === nextId);
-    if (matched) setProfileKey(matched.key);
+    setProfileKey('');
+    setTitle(Array.from(clip.title).slice(0, 100).join(''));
+    setDescription(clip.reason ? `${clip.reason}\n\n#shorts` : '#shorts');
+    setTagsRaw('shorts');
+    setCategoryId('24');
+    setLanguage('en');
+    setAudioLanguage('en');
+    edited.current = false;
   };
 
   const applyTitle = (cand: TitleCandidate) => {
-    setTitle(cand.text.slice(0, 100));
+    edited.current = true;
+    setTitle(Array.from(cand.text).slice(0, 100).join(''));
   };
 
   const handleGenerate = async (forceRefresh: boolean) => {
+    const isCurrent = draftRequests.begin();
     setGenerating(true);
     setGenError(null);
     try {
       const result = await generateClipMetadata({
         job_id: clip.job_id,
         filename: clip.filename,
-        profile_key: profileKey,
+        profile_key: profileKey || null,
         channel_id: channelId || null,
         source_title: sourceTitle,
         creator_credit: creatorCredit,
         context: extraContext,
         force_refresh: forceRefresh,
       });
+      if (!isCurrent()) return;
+      if (edited.current && !window.confirm('Replace your edited fields with this draft?')) return;
+      edited.current = false;
       setDraft(result);
       if (result.top_titles.length > 0) {
-        setTitle(result.top_titles[0].text.slice(0, 100));
+        setTitle(Array.from(result.top_titles[0].text).slice(0, 100).join(''));
       }
       if (result.description) {
         setDescription(result.description);
@@ -219,9 +166,10 @@ export function ScheduleModal({
       setLanguage(result.default_language || 'en');
       setAudioLanguage(result.default_audio_language || 'en');
     } catch (err) {
+      if (!isCurrent()) return;
       setGenError(err instanceof Error ? err.message : 'Failed to draft Shorts packaging.');
     } finally {
-      setGenerating(false);
+      if (isCurrent()) setGenerating(false);
     }
   };
 
@@ -236,10 +184,10 @@ export function ScheduleModal({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
+    if (publishing.current || generating) return;
     setError(null);
-    if (!channelId) {
+    if (!destination) {
       setError('Select a connected YouTube channel.');
       return;
     }
@@ -252,20 +200,15 @@ export function ScheduleModal({
       return;
     }
     let publishAtIso: string | null = null;
-    let privacy: YouTubePrivacy = mode === 'schedule' ? 'private' : mode;
+    const privacy: YouTubePrivacy = mode === 'schedule' ? 'private' : mode;
     if (mode === 'schedule') {
-      const parsed = new Date(scheduleAt);
-      if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+      publishAtIso = futureIso(scheduleAt);
+      if (!publishAtIso) {
         setError('Pick a future date and time to schedule.');
         return;
       }
-      publishAtIso = parsed.toISOString();
-      privacy = 'private';
     }
-    const tags = tagsRaw
-      .split(',')
-      .map((t) => t.trim().replace(/^#/, ''))
-      .filter(Boolean);
+    publishing.current = true;
 
     setSubmitting(true);
     try {
@@ -288,6 +231,7 @@ export function ScheduleModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start upload.');
     } finally {
+      publishing.current = false;
       setSubmitting(false);
     }
   };
@@ -323,7 +267,7 @@ export function ScheduleModal({
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="overflow-y-auto px-5 py-4 space-y-4">
+        <fieldset disabled={submitting} className="min-w-0 overflow-y-auto px-5 py-4 space-y-4">
           <div className="flex items-center gap-3 rounded-xl border border-zinc-200 bg-zinc-50 p-2.5">
             <div className="h-16 w-9 shrink-0 overflow-hidden rounded bg-black">
               <video
@@ -364,9 +308,10 @@ export function ScheduleModal({
                   <select
                     aria-label="Channel profile"
                     value={profileKey}
-                    onChange={(e) => setProfileKey(e.target.value)}
+                    onChange={(e) => { invalidateDraft(); setProfileKey(e.target.value); }}
                     className="h-8 rounded-md border border-zinc-300 bg-white px-2 text-[11px] text-zinc-800 outline-none focus:border-zinc-900"
                   >
+                    <option value="">Automatic · {automatic?.label ?? 'Default'}</option>
                     {profiles.map((p) => (
                       <option key={p.key} value={p.key}>
                         {p.label}
@@ -407,7 +352,7 @@ export function ScheduleModal({
                 name="pkg-source-title"
                 type="text"
                 value={sourceTitle}
-                onChange={(e) => setSourceTitle(e.target.value)}
+                onChange={(e) => { invalidateDraft(); setSourceTitle(e.target.value); }}
                 placeholder="Source title / show & episode (optional)"
                 className="h-8 rounded-md border border-zinc-300 bg-white px-2.5 text-xs outline-none focus:border-zinc-900"
               />
@@ -416,7 +361,7 @@ export function ScheduleModal({
                 name="pkg-creator-credit"
                 type="text"
                 value={creatorCredit}
-                onChange={(e) => setCreatorCredit(e.target.value)}
+                onChange={(e) => { invalidateDraft(); setCreatorCredit(e.target.value); }}
                 placeholder="Creator credit @handle (optional)"
                 className="h-8 rounded-md border border-zinc-300 bg-white px-2.5 text-xs outline-none focus:border-zinc-900"
               />
@@ -426,7 +371,7 @@ export function ScheduleModal({
               name="pkg-context"
               type="text"
               value={extraContext}
-              onChange={(e) => setExtraContext(e.target.value)}
+              onChange={(e) => { invalidateDraft(); setExtraContext(e.target.value); }}
               placeholder="Context or what happens in seconds 0–3 (optional)"
               className="h-8 w-full rounded-md border border-zinc-300 bg-white px-2.5 text-xs outline-none focus:border-zinc-900"
             />
@@ -616,16 +561,15 @@ export function ScheduleModal({
                   <label htmlFor="yt-title" className="text-xs font-medium text-zinc-700">
                     Title
                   </label>
-                  <span className="font-mono text-[11px] text-zinc-400">{title.length}/100</span>
+                  <span className="font-mono text-[11px] text-zinc-400">{Array.from(title).length}/100</span>
                 </div>
                 <input
                   id="yt-title"
                   name="yt-title"
                   type="text"
-                  maxLength={100}
                   required
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
+                  onChange={(e) => { edited.current = true; setTitle(Array.from(e.target.value).slice(0, 100).join('')); }}
                   className="h-10 w-full rounded-lg border border-zinc-300 px-3 text-sm outline-none focus:border-zinc-900"
                 />
                 {title.trim() && (
@@ -646,16 +590,15 @@ export function ScheduleModal({
                     Description &amp; hashtags
                   </label>
                   <span className="font-mono text-[11px] text-zinc-400">
-                    {description.length}/5000
+                    {Array.from(description).length}/5000
                   </span>
                 </div>
                 <textarea
                   id="yt-desc"
                   name="yt-desc"
                   rows={5}
-                  maxLength={5000}
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
+                  onChange={(e) => { edited.current = true; setDescription(Array.from(e.target.value).slice(0, 5000).join('')); }}
                   className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-zinc-900"
                 />
                 <p className="text-[11px] text-zinc-400">
@@ -681,162 +624,14 @@ export function ScheduleModal({
                   name="yt-tags"
                   type="text"
                   value={tagsRaw}
-                  onChange={(e) => setTagsRaw(e.target.value)}
+                  onChange={(e) => { edited.current = true; setTagsRaw(e.target.value); }}
                   placeholder="topic, creator name, alternate spelling, shorts"
                   className="h-9 w-full rounded-lg border border-zinc-300 px-3 text-sm outline-none focus:border-zinc-900"
                 />
               </div>
 
-              <div className="space-y-2">
-                <label className="text-xs font-medium text-zinc-700">Visibility</label>
-                <div className="grid grid-cols-4 gap-1.5 rounded-lg bg-zinc-100 p-1 text-xs font-medium">
-                  {(
-                    [
-                      ['schedule', 'Schedule'],
-                      ['public', 'Public now'],
-                      ['unlisted', 'Unlisted'],
-                      ['private', 'Private'],
-                    ] as const
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setMode(val)}
-                      className={`rounded-md py-1.5 transition-colors ${
-                        mode === val
-                          ? 'bg-white text-zinc-900 shadow-sm'
-                          : 'text-zinc-500 hover:text-zinc-900'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-
-                {mode === 'schedule' && (
-                  <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <input
-                        id="yt-schedule-at"
-                        name="yt-schedule-at"
-                        type="datetime-local"
-                        value={scheduleAt}
-                        onChange={(e) => setScheduleAt(e.target.value)}
-                        className="h-9 rounded-md border border-zinc-300 bg-white px-2.5 text-sm outline-none focus:border-zinc-900"
-                      />
-                      <span className="text-[11px] text-zinc-500">Timezone: {tzLabel}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {scheduleData?.suggested_publish_at && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setScheduleAt(
-                              toLocalInputValue(new Date(scheduleData.suggested_publish_at)),
-                            )
-                          }
-                          className="rounded-md bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-zinc-800"
-                        >
-                          Use next open slot (
-                          {new Date(scheduleData.suggested_publish_at).toLocaleString(undefined, {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: 'numeric',
-                            minute: '2-digit',
-                          })}
-                          )
-                        </button>
-                      )}
-                      {[
-                        { label: '9:30 AM', date: nextSlotDate(0, 9, 30) },
-                        { label: '4:00 PM', date: nextSlotDate(0, 16, 0) },
-                        { label: '9:30 PM', date: nextSlotDate(0, 21, 30) },
-                      ].map((slot) => (
-                        <button
-                          key={slot.label}
-                          type="button"
-                          onClick={() => setScheduleAt(toLocalInputValue(slot.date))}
-                          className="rounded-md border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-600 hover:border-zinc-400 hover:text-zinc-900"
-                        >
-                          {slot.label} (
-                          {slot.date.toLocaleDateString(undefined, {
-                            month: 'short',
-                            day: 'numeric',
-                          })}
-                          )
-                        </button>
-                      ))}
-                    </div>
-
-                    {scheduleLoading && (
-                      <p className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500">
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                        Checking live channel schedule…
-                      </p>
-                    )}
-
-                    {scheduleError && (
-                      <p className="text-[11px] text-red-600">{scheduleError}</p>
-                    )}
-
-                    {scheduleData && (
-                      <div className="space-y-2 border-t border-zinc-200 pt-2">
-                        {scheduleData.warnings.length > 0 && (
-                          <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                            <ul className="space-y-0.5">
-                              {scheduleData.warnings.map((w, i) => (
-                                <li key={i}>{w}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                        <div className="space-y-1">
-                          <p className="text-[11px] font-medium text-zinc-600">
-                            Already on channel · {scheduleData.published_today.length} published today,{' '}
-                            {scheduleData.scheduled.length} upcoming
-                          </p>
-                          {scheduleData.scheduled.length === 0 ? (
-                            <p className="text-[11px] text-zinc-400">
-                              No upcoming scheduled uploads yet.
-                            </p>
-                          ) : (
-                            <ul className="max-h-28 space-y-1 overflow-y-auto pr-1">
-                              {scheduleData.scheduled.map((slot) => (
-                                <li
-                                  key={`${slot.source}-${slot.id}`}
-                                  className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 text-[11px] ring-1 ring-zinc-200/80"
-                                >
-                                  <span className="truncate text-zinc-800">{slot.title}</span>
-                                  <span className="flex shrink-0 items-center gap-1.5 text-[10px] text-zinc-500">
-                                    <span
-                                      className={`rounded px-1 py-0.5 font-medium ${
-                                        slot.source === 'youtube'
-                                          ? 'bg-emerald-50 text-emerald-700'
-                                          : 'bg-amber-50 text-amber-800'
-                                      }`}
-                                    >
-                                      {slot.source === 'youtube' ? 'YouTube' : slot.status || 'Queued'}
-                                    </span>
-                                    <span className="font-mono">
-                                      {new Date(slot.publish_at).toLocaleString(undefined, {
-                                        month: 'short',
-                                        day: 'numeric',
-                                        hour: 'numeric',
-                                        minute: '2-digit',
-                                      })}
-                                    </span>
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+              <SchedulePicker channelId={channelId} mode={mode} setMode={setMode}
+                scheduleAt={scheduleAt} setScheduleAt={setScheduleAt} tzLabel={tzLabel} />
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="space-y-1">
@@ -846,7 +641,7 @@ export function ScheduleModal({
                   <select
                     id="yt-category"
                     value={categoryId}
-                    onChange={(e) => setCategoryId(e.target.value)}
+                    onChange={(e) => { edited.current = true; setCategoryId(e.target.value); }}
                     className="h-9 w-full rounded-lg border border-zinc-300 bg-white px-2.5 text-xs outline-none focus:border-zinc-900"
                   >
                     {CATEGORIES.map((c) => (
@@ -863,7 +658,7 @@ export function ScheduleModal({
                   <select
                     id="yt-lang"
                     value={language}
-                    onChange={(e) => setLanguage(e.target.value)}
+                    onChange={(e) => { edited.current = true; setLanguage(e.target.value); }}
                     className="h-9 w-full rounded-lg border border-zinc-300 bg-white px-2.5 text-xs outline-none focus:border-zinc-900"
                   >
                     <option value="en">English</option>
@@ -878,7 +673,7 @@ export function ScheduleModal({
                   <select
                     id="yt-audio-lang"
                     value={audioLanguage}
-                    onChange={(e) => setAudioLanguage(e.target.value)}
+                    onChange={(e) => { edited.current = true; setAudioLanguage(e.target.value); }}
                     className="h-9 w-full rounded-lg border border-zinc-300 bg-white px-2.5 text-xs outline-none focus:border-zinc-900"
                   >
                     <option value="en">English</option>
@@ -915,6 +710,15 @@ export function ScheduleModal({
             </>
           )}
 
+          {destination && (
+            <div className="rounded-lg bg-zinc-100 p-3 text-xs break-words" aria-live="polite">
+              <strong>{destination.title} · {destination.custom_url || destination.id}</strong>
+              <div>{clip.job_id} / {clip.filename}</div>
+              <div>{mode === 'schedule'
+                ? `Private until public release · ${formatWhen(scheduleAt)} (${tzLabel})`
+                : `${mode} · immediately`}</div>
+            </div>
+          )}
           {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">{error}</p>}
 
           <div className="flex items-center justify-end gap-2 border-t border-zinc-200 pt-4">
@@ -928,8 +732,9 @@ export function ScheduleModal({
             </button>
             {channels.length > 0 && (
               <button
-                type="submit"
-                disabled={submitting}
+                type="button"
+                onClick={() => void handleSubmit()}
+                disabled={submitting || generating || !destination}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
               >
                 {submitting ? (
@@ -941,7 +746,7 @@ export function ScheduleModal({
               </button>
             )}
           </div>
-        </form>
+        </fieldset>
       </div>
     </div>
   );

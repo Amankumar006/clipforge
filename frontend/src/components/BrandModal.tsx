@@ -1,3 +1,5 @@
+import { useLatestRequest } from '@/hooks/useLatestRequest';
+import { usePolling } from '@/hooks/usePolling';
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
@@ -82,10 +84,11 @@ function configFromProfile(prof: BrandingProfile, clipTitle: string): BrandingCo
 interface BrandModalProps {
   clip: Clip;
   onClose: () => void;
+  onQueued: (id: string) => void;
   onRendered: (record: BrandingJobRecord) => void;
 }
 
-export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
+export function BrandModal({ clip, onClose, onRendered, onQueued }: BrandModalProps) {
   const [profiles, setProfiles] = useState<BrandingProfile[]>([]);
   const [selectedKey, setSelectedKey] = useState('default');
   const [config, setConfig] = useState<BrandingConfig>(() => ({
@@ -102,23 +105,28 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
   const [renderJob, setRenderJob] = useState<BrandingJobRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const { begin: beginPreview } = useLatestRequest();
+  const logoRequests = useLatestRequest();
+  const [starting, setStarting] = useState(false);
   const runPreview = useCallback(
     async (cfg: BrandingConfig, t: number) => {
+      const isCurrent = beginPreview();
       setPreviewing(true);
       setError(null);
       try {
         const res = await previewBranding(clip.job_id, clip.filename, cfg, t);
+        if (!isCurrent()) return;
         setPreviewUrl(res.image_data_url);
         setFrameInfo(
           `Source ${res.source_width}×${res.source_height} → Window ${res.frame_width}×${res.frame_height}`,
         );
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Preview failed.');
+        if (isCurrent()) setError(err instanceof Error ? err.message : 'Preview failed.');
       } finally {
-        setPreviewing(false);
+        if (isCurrent()) setPreviewing(false);
       }
     },
-    [clip.filename, clip.job_id],
+    [clip.filename, clip.job_id, beginPreview],
   );
 
   useEffect(() => {
@@ -143,27 +151,18 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clip.job_id, clip.filename]);
+  }, [clip.title, runPreview]);
 
-  useEffect(() => {
-    if (!renderJob || (renderJob.status !== 'queued' && renderJob.status !== 'rendering')) {
-      return;
-    }
-    const timer = setInterval(() => {
-      void getBrandingJob(renderJob.render_id)
-        .then((next) => {
-          setRenderJob(next);
-          if (next.status === 'completed') {
-            onRendered(next);
-          }
-        })
-        .catch(() => undefined);
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [onRendered, renderJob]);
+  const activeId = renderJob && ['queued', 'rendering'].includes(renderJob.status) ? renderJob.render_id : null;
+  const { lost, retry } = usePolling(activeId, (signal) => getBrandingJob(activeId!, signal), (next) => {
+    setRenderJob(next);
+    if (next.status === 'completed') onRendered(next);
+    return ['queued', 'rendering'].includes(next.status);
+  }, 1000);
 
   const handleSelectProfile = (key: string) => {
+    logoRequests.invalidate();
+    setUploadingLogo(false);
     setSelectedKey(key);
     const prof = profiles.find((p) => p.key === key);
     if (!prof) return;
@@ -174,6 +173,7 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
 
   const handleLogoFile = async (file: File | null) => {
     if (!file) return;
+    const isCurrent = logoRequests.begin();
     setUploadingLogo(true);
     setError(null);
     try {
@@ -185,13 +185,14 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
       });
       const safeKey = (selectedKey || 'custom').replace(/[^a-z0-9_-]/gi, '_').toLowerCase();
       const res = await uploadBrandingLogo(safeKey, dataUrl);
+      if (!isCurrent()) return;
       const next = { ...config, logo_key: res.logo_key };
       setConfig(next);
       void runPreview(next, previewTime);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Logo upload failed.');
+      if (isCurrent()) setError(err instanceof Error ? err.message : 'Logo upload failed.');
     } finally {
-      setUploadingLogo(false);
+      if (isCurrent()) setUploadingLogo(false);
     }
   };
 
@@ -218,10 +219,14 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
   const handleApply = async () => {
     setError(null);
     try {
+      setStarting(true);
       const rec = await applyBranding(clip.job_id, clip.filename, config);
       setRenderJob(rec);
+      onQueued(rec.render_id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not start render.');
+    } finally {
+      setStarting(false);
     }
   };
 
@@ -231,7 +236,7 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isRendering) onClose();
+        if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -253,7 +258,6 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
           <button
             type="button"
             aria-label="Close branding modal"
-            disabled={isRendering}
             onClick={onClose}
             className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
           >
@@ -331,7 +335,7 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
               </select>
               <button
                 type="button"
-                disabled={savingProfile}
+                disabled={savingProfile || uploadingLogo}
                 onClick={() => void handleSaveProfile()}
                 className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
               >
@@ -623,18 +627,18 @@ export function BrandModal({ clip, onClose, onRendered }: BrandModalProps) {
               </div>
             )}
 
+            {lost && <p className="text-xs text-amber-800">Connection lost. {lost} <button onClick={retry}>Reconnect</button></p>}
             <div className="flex items-center justify-end gap-2 border-t border-zinc-200 pt-3">
               <button
                 type="button"
-                disabled={isRendering}
                 onClick={onClose}
                 className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
               >
-                {renderJob?.status === 'completed' ? 'Done' : 'Cancel'}
+                {isRendering ? 'Close' : renderJob?.status === 'completed' ? 'Done' : 'Cancel'}
               </button>
               <button
                 type="button"
-                disabled={isRendering || previewing}
+                disabled={isRendering || starting || uploadingLogo || previewing}
                 onClick={() => void handleApply()}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
               >

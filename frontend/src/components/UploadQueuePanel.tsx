@@ -11,26 +11,7 @@ import {
 } from 'lucide-react';
 import type { YouTubeUploadRecord } from '@/types';
 
-function toLocalInputValue(iso: string | null): string {
-  const base = iso ? new Date(iso) : new Date(Date.now() + 2 * 3600_000);
-  const d = Number.isNaN(base.getTime()) ? new Date(Date.now() + 2 * 3600_000) : base;
-  const pad = (n: number) => n.toString().padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours(),
-  )}:${pad(d.getMinutes())}`;
-}
-
-function formatWhen(iso: string | null): string {
-  if (!iso) return 'Immediate';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-}
+import { formatWhen, futureIso, toLocalInputValue } from '@/publishing';
 
 interface UploadQueuePanelProps {
   uploads: YouTubeUploadRecord[];
@@ -39,6 +20,9 @@ interface UploadQueuePanelProps {
 }
 
 export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueuePanelProps) {
+  const [showAll, setShowAll] = useState(false);
+  const [failedFirst, setFailedFirst] = useState(false);
+  const rows = failedFirst ? [...uploads].sort((a, b) => Number(b.status === 'failed') - Number(a.status === 'failed')) : uploads;
   const [expanded, setExpanded] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
@@ -52,7 +36,7 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
 
   const startEdit = (u: YouTubeUploadRecord) => {
     setEditingId(u.upload_id);
-    setEditValue(toLocalInputValue(u.publish_at));
+    setEditValue(toLocalInputValue(u.publish_at ? new Date(u.publish_at) : new Date(Date.now() + 7200000)));
     setRowError((prev) => ({ ...prev, [u.upload_id]: '' }));
   };
 
@@ -105,7 +89,11 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
 
       {expanded && (
         <div className="divide-y divide-zinc-100 border-t border-zinc-100">
-          {uploads.slice(0, 8).map((u) => {
+          <div className="flex gap-3 px-4 py-2 text-xs">
+            <label><input type="checkbox" checked={failedFirst} onChange={(e) => setFailedFirst(e.target.checked)} /> Failed first</label>
+            {rows.length > 8 && <button type="button" onClick={() => setShowAll(!showAll)}>{showAll ? 'Show fewer' : 'Show all'}</button>}
+          </div>
+          {(showAll ? rows : rows.slice(0, 8)).map((u) => {
             const isBusy = busyId === u.upload_id;
             const isEditing = editingId === u.upload_id;
             return (
@@ -149,7 +137,7 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     )}
-                    {u.status === 'failed' && (
+                    {u.status === 'failed' && !u.needs_verification && (
                       <>
                         <button
                           type="button"
@@ -189,8 +177,8 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
                       type="button"
                       disabled={isBusy}
                       onClick={() => {
-                        const parsed = new Date(editValue);
-                        if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+                        const parsed = futureIso(editValue);
+                        if (!parsed) {
                           setRowError((prev) => ({
                             ...prev,
                             [u.upload_id]: 'Pick a future date and time.',
@@ -198,7 +186,7 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
                           return;
                         }
                         void runAction(u.upload_id, () =>
-                          onReschedule(u.upload_id, parsed.toISOString()),
+                          onReschedule(u.upload_id, parsed),
                         );
                       }}
                       className="h-8 rounded-md border border-zinc-300 bg-white px-3 text-[11px] font-medium text-zinc-800 hover:bg-zinc-100 disabled:opacity-50"
@@ -209,8 +197,8 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
                       type="button"
                       disabled={isBusy}
                       onClick={() => {
-                        const parsed = new Date(editValue);
-                        if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+                        const parsed = futureIso(editValue);
+                        if (!parsed) {
                           setRowError((prev) => ({
                             ...prev,
                             [u.upload_id]: 'Pick a future date and time.',
@@ -218,7 +206,7 @@ export function UploadQueuePanel({ uploads, onRetry, onReschedule }: UploadQueue
                           return;
                         }
                         void runAction(u.upload_id, () =>
-                          onRetry(u.upload_id, parsed.toISOString()),
+                          onRetry(u.upload_id, parsed),
                         );
                       }}
                       className="h-8 rounded-md bg-red-600 px-3 text-[11px] font-medium text-white hover:bg-red-700 disabled:opacity-50"

@@ -5,7 +5,6 @@ import type {
   BrandingProfile,
   BrandingProfilesResponse,
   ChannelProfilesResponse,
-  Clip,
   ClipMetadataRequest,
   ClipMetadataResponse,
   JobState,
@@ -33,92 +32,69 @@ async function readErrorMessage(res: Response, fallback: string): Promise<string
   return `${fallback} (HTTP ${res.status})`;
 }
 
-function parseClipLocation(fileUrl: string, fallbackJobId: string): { jobId: string; filename: string } {
-  const match = fileUrl.match(/\/files\/([^/]+)\/([^/?#]+)$/);
-  if (match) {
-    return {
-      jobId: decodeURIComponent(match[1]),
-      filename: decodeURIComponent(match[2]),
-    };
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
   }
-  return { jobId: fallbackJobId, filename: '' };
 }
 
-export async function createJob(url: string, captions: boolean): Promise<string> {
-  const res = await fetch(`${API_BASE}/jobs`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url, captions }),
+interface Options {
+  method?: 'DELETE' | 'POST' | 'PATCH';
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+async function request<T>(path: string, fallback: string, options: Options = {}): Promise<T> {
+  const { method, body, signal } = options;
+  const res = await fetch(API_BASE + path, {
+    method, signal,
+    ...(body === undefined ? {} : {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to create job'));
-  }
-  const data = (await res.json()) as { job_id?: string };
-  if (!data.job_id) {
-    throw new Error('Server did not return a job_id');
-  }
+  if (!res.ok) throw new ApiError(await readErrorMessage(res, fallback), res.status);
+  if (method === 'DELETE' || res.status === 204) return undefined as T;
+  return res.json();
+}
+
+export type Framing = 'center' | 'smart' | 'full';
+export interface JobOptions {
+  captions?: boolean;
+  framing?: Framing;
+  prompt_names?: string[];
+  caption_corrections?: Record<string, string>;
+}
+
+export async function createJob(url: string, options: JobOptions): Promise<string> {
+  const data = await request<{ job_id: string }>('/jobs', 'Failed to create job', {
+    method: 'POST', body: { url, ...options },
+  });
+  if (!data.job_id) throw new Error('Server did not return a job_id');
   return data.job_id;
 }
 
-export async function getJob(jobId: string): Promise<JobState> {
-  const res = await fetch(`${API_BASE}/jobs/${encodeURIComponent(jobId)}`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to fetch job'));
-  }
-  const data = (await res.json()) as {
-    status?: JobState['status'];
-    stage?: string;
-    error?: string;
-    clips?: Array<{
-      title?: string;
-      start?: number;
-      end?: number;
-      file_url?: string;
-      score?: number;
-      reason?: string;
-    }>;
-  };
-  const clips: Clip[] = (data.clips ?? []).map((c) => {
-    const fileUrl = c.file_url ?? '';
-    const loc = parseClipLocation(fileUrl, jobId);
-    return {
-      title: c.title ?? 'Untitled clip',
-      start: typeof c.start === 'number' ? c.start : null,
-      end: typeof c.end === 'number' ? c.end : null,
-      file_url: fileUrl,
-      job_id: loc.jobId,
-      filename: loc.filename,
-      score: typeof c.score === 'number' ? c.score : 0,
-      reason: c.reason ?? '',
-    };
-  });
-  return {
-    status: data.status ?? 'processing',
-    stage: data.stage ?? 'Processing',
-    clips,
-    error: data.error,
-  };
+export const getJobDefaults = () => request<{ captions: boolean; framing: Framing }>(
+  '/jobs/defaults/config', 'Could not read job defaults',
+);
+
+type ServerJob = Omit<JobState, 'error'> & { error: string | null };
+const normalizeJob = (row: ServerJob): JobState => ({ ...row, error: row.error ?? undefined });
+
+export async function getJob(jobId: string, signal?: AbortSignal): Promise<JobState> {
+  return normalizeJob(await request<ServerJob>(`/jobs/${encodeURIComponent(jobId)}`, 'Failed to fetch job', { signal }));
 }
 
-export async function getLibraryJobs(): Promise<LibraryJob[]> {
-  const res = await fetch(`${API_BASE}/library/jobs`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to load saved clips'));
-  }
-  const data = (await res.json()) as Array<{
-    job_id: string;
-    updated_at: string;
-    clips: Array<{
-      filename: string;
-      title: string;
-      start: number | null;
-      end: number | null;
-      score: number;
-      reason: string;
-      size_bytes: number;
-      file_url: string;
-    }>;
-  }>;
+export async function getJobs(signal: AbortSignal) {
+  const rows = await request<Record<string, ServerJob>>('/jobs', 'Failed to load jobs', { signal });
+  return Object.fromEntries(Object.entries(rows).map(([id, job]) => [id, normalizeJob(job)]));
+}
+
+export const getBrandingJobs = (signal: AbortSignal) =>
+  request<BrandingJobRecord[]>('/branding/jobs', 'Failed to load renders', { signal });
+
+export async function getLibraryJobs(offset = 0): Promise<LibraryJob[]> {
+  const data = await request<LibraryJob[]>(`/library/jobs?offset=${offset}`, 'Failed to load saved clips');
   return data.map((job) => ({
     job_id: job.job_id,
     updated_at: job.updated_at,
@@ -130,23 +106,14 @@ export async function getLibraryJobs(): Promise<LibraryJob[]> {
 }
 
 export async function getYouTubeStatus(): Promise<YouTubeStatus> {
-  const res = await fetch(`${API_BASE}/youtube/status`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to check YouTube status'));
-  }
-  return (await res.json()) as YouTubeStatus;
+  return request('/youtube/status', 'Failed to check YouTube status');
 }
 
 export async function connectYouTube(clientKey?: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/youtube/connect`, {
+  const data = await request<{ auth_url?: string }>(`/youtube/connect`, 'Failed to start YouTube sign-in', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(clientKey ? { client_key: clientKey } : {}),
+    body: clientKey ? { client_key: clientKey } : {},
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to start YouTube sign-in'));
-  }
-  const data = (await res.json()) as { auth_url?: string };
   if (!data.auth_url) {
     throw new Error('Server did not return a Google OAuth URL');
   }
@@ -154,69 +121,48 @@ export async function connectYouTube(clientKey?: string): Promise<string> {
 }
 
 export async function disconnectYouTubeChannel(channelId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/youtube/channels/${encodeURIComponent(channelId)}`, {
+  return request(`/youtube/channels/${encodeURIComponent(channelId)}`, 'Failed to disconnect channel', {
     method: 'DELETE',
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to disconnect channel'));
-  }
 }
 
 export async function startYouTubeUpload(
   payload: YouTubeUploadRequest,
 ): Promise<YouTubeUploadRecord> {
-  const res = await fetch(`${API_BASE}/youtube/upload`, {
+  return request('/youtube/upload', 'Failed to start YouTube upload', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: payload,
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to start YouTube upload'));
-  }
-  return (await res.json()) as YouTubeUploadRecord;
 }
 
-export async function getYouTubeUploads(): Promise<YouTubeUploadRecord[]> {
-  const res = await fetch(`${API_BASE}/youtube/uploads`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to fetch YouTube uploads'));
-  }
-  return (await res.json()) as YouTubeUploadRecord[];
+export async function getYouTubeUploads(signal?: AbortSignal): Promise<YouTubeUploadRecord[]> {
+  return request('/youtube/uploads', 'Failed to fetch YouTube uploads', { signal });
 }
 
 export async function retryYouTubeUpload(
   uploadId: string,
   publishAt?: string | null,
 ): Promise<YouTubeUploadRecord> {
-  const res = await fetch(`${API_BASE}/youtube/uploads/${encodeURIComponent(uploadId)}/retry`, {
+  return request(`/youtube/uploads/${encodeURIComponent(uploadId)}/retry`, 'Failed to retry YouTube upload', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(publishAt ? { publish_at: publishAt } : {}),
+    body: publishAt ? { publish_at: publishAt } : {},
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to retry YouTube upload'));
-  }
-  return (await res.json()) as YouTubeUploadRecord;
 }
 
 export async function patchYouTubeUpload(
   uploadId: string,
   patch: YouTubeUploadPatchRequest,
 ): Promise<YouTubeUploadRecord> {
-  const res = await fetch(`${API_BASE}/youtube/uploads/${encodeURIComponent(uploadId)}`, {
+  return request(`/youtube/uploads/${encodeURIComponent(uploadId)}`, 'Failed to update upload', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: patch,
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to update upload'));
-  }
-  return (await res.json()) as YouTubeUploadRecord;
 }
 
 export async function getYouTubeChannelSchedule(
   channelId: string,
   opts?: {
+    signal?: AbortSignal;
     tzOffsetMinutes?: number;
     maxPerDay?: number;
     minGapHours?: number;
@@ -237,73 +183,44 @@ export async function getYouTubeChannelSchedule(
     params.set('candidate_publish_at', opts.candidatePublishAt);
   }
   const qs = params.toString();
-  const res = await fetch(
-    `${API_BASE}/youtube/channels/${encodeURIComponent(channelId)}/scheduled${qs ? `?${qs}` : ''}`,
-  );
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to fetch channel schedule'));
-  }
-  return (await res.json()) as YouTubeChannelScheduleResponse;
+  return request(`/youtube/channels/${encodeURIComponent(channelId)}/scheduled${qs ? `?${qs}` : ''}`, 'Failed to fetch channel schedule', { signal: opts?.signal });
 }
 
 export async function getMetadataProfiles(): Promise<ChannelProfilesResponse> {
-  const res = await fetch(`${API_BASE}/metadata/profiles`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to load channel profiles'));
-  }
-  return (await res.json()) as ChannelProfilesResponse;
+  return request('/metadata/profiles', 'Failed to load channel profiles');
 }
 
 export async function generateClipMetadata(
   payload: ClipMetadataRequest,
 ): Promise<ClipMetadataResponse> {
-  const res = await fetch(`${API_BASE}/clips/metadata`, {
+  return request('/clips/metadata', 'Failed to generate Shorts metadata', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: payload,
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to generate Shorts metadata'));
-  }
-  return (await res.json()) as ClipMetadataResponse;
 }
 
 export async function getBrandingProfiles(): Promise<BrandingProfilesResponse> {
-  const res = await fetch(`${API_BASE}/branding/profiles`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to load branding profiles'));
-  }
-  return (await res.json()) as BrandingProfilesResponse;
+  return request('/branding/profiles', 'Failed to load branding profiles');
 }
 
 export async function saveBrandingProfile(
   key: string,
   config: BrandingConfig,
 ): Promise<BrandingProfile> {
-  const res = await fetch(`${API_BASE}/branding/profiles`, {
+  return request('/branding/profiles', 'Failed to save branding profile', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...config, key }),
+    body: { ...config, key },
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to save branding profile'));
-  }
-  return (await res.json()) as BrandingProfile;
 }
 
 export async function uploadBrandingLogo(
   logoKey: string,
   dataUrl: string,
 ): Promise<{ logo_key: string; logo_url: string }> {
-  const res = await fetch(`${API_BASE}/branding/logos`, {
+  return request('/branding/logos', 'Failed to upload logo', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ logo_key: logoKey, data_url: dataUrl }),
+    body: { logo_key: logoKey, data_url: dataUrl },
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to upload logo'));
-  }
-  return (await res.json()) as { logo_key: string; logo_url: string };
 }
 
 export function brandingLogoUrl(logoKey: string): string {
@@ -316,20 +233,15 @@ export async function previewBranding(
   config: BrandingConfig,
   previewTimeS: number,
 ): Promise<BrandingPreviewResponse> {
-  const res = await fetch(`${API_BASE}/branding/preview`, {
+  return request('/branding/preview', 'Failed to render branding preview', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+    body: {
       job_id: jobId,
       filename,
       config,
       preview_time_s: previewTimeS,
-    }),
+    },
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to render branding preview'));
-  }
-  return (await res.json()) as BrandingPreviewResponse;
 }
 
 export async function applyBranding(
@@ -337,21 +249,12 @@ export async function applyBranding(
   filename: string,
   config: BrandingConfig,
 ): Promise<BrandingJobRecord> {
-  const res = await fetch(`${API_BASE}/branding/apply`, {
+  return request('/branding/apply', 'Failed to start branding render', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ job_id: jobId, filename, config }),
+    body: { job_id: jobId, filename, config },
   });
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to start branding render'));
-  }
-  return (await res.json()) as BrandingJobRecord;
 }
 
-export async function getBrandingJob(renderId: string): Promise<BrandingJobRecord> {
-  const res = await fetch(`${API_BASE}/branding/jobs/${encodeURIComponent(renderId)}`);
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, 'Failed to fetch branding status'));
-  }
-  return (await res.json()) as BrandingJobRecord;
+export async function getBrandingJob(renderId: string, signal?: AbortSignal): Promise<BrandingJobRecord> {
+  return request(`/branding/jobs/${encodeURIComponent(renderId)}`, 'Failed to fetch branding status', { signal });
 }

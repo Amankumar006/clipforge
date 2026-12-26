@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from app.config import Settings
 from app.models import ClipMetadataRequest
@@ -66,6 +67,11 @@ def _sample_generation_payload() -> dict[str, Any]:
 
 
 class TestShortsMetadata(unittest.TestCase):
+    def setUp(self):
+        probe = patch("app.services.library._probe", return_value=1.0)
+        probe.start()
+        self.addCleanup(probe.stop)
+
     def _make_settings(self, root: Path) -> Settings:
         jobs = root / "jobs"
         secrets = root / ".secrets"

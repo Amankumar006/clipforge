@@ -5,11 +5,14 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
 from app.config import Settings
 from app.models import VideoGlossary
+from app.utils.transcript import parse_transcript
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -17,10 +20,28 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 def write_json_atomic(path: Path, data: Any) -> None:
     """Stream JSON to a sibling .tmp file and atomically replace target."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False)
-    os.replace(tmp, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as fh:
+        tmp = Path(fh.name)
+        try:
+            json.dump(data, fh, ensure_ascii=False, allow_nan=False)
+            fh.close()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+# Bound the number of locks even for a long-running server with many job folders.
+_file_locks = [threading.Lock() for _ in range(64)]
+
+
+def merge_json(path: Path, entries: dict) -> None:
+    with _file_locks[hash(path.resolve()) % len(_file_locks)]:
+        current = read_json(path)
+        if current is None and path.exists():
+            raise ValueError(f"Cannot read {path.name}")
+        if current is not None and not isinstance(current, dict):
+            raise ValueError(f"Invalid {path.name}")
+        write_json_atomic(path, {**(current or {}), **entries})
 
 
 def read_json(path: Path) -> Any | None:
@@ -74,22 +95,6 @@ class CacheStore:
     def transcript_path(self, work_dir: Path, chunk_stem: str) -> Path:
         return self.transcripts_dir(work_dir) / f"{chunk_stem}.json"
 
-    @staticmethod
-    def has_word_timestamps(payload: dict) -> bool:
-        words = payload.get("words")
-        if not isinstance(words, list):
-            return False
-        if not words:
-            # Empty words list is only valid if there is no spoken segment text either.
-            segments = payload.get("segments")
-            if isinstance(segments, list) and any(
-                isinstance(s, dict) and str(s.get("text", "")).strip() for s in segments
-            ):
-                return False
-            if str(payload.get("text", "")).strip():
-                return False
-        return True
-
     def glossary_path(self, video_id: str) -> Path:
         return self.video_dir(video_id) / "glossary.json"
 
@@ -126,9 +131,11 @@ class CacheStore:
         data = read_json(self.transcript_path(work_dir, chunk_stem))
         if not (isinstance(data, dict) and ("segments" in data or "text" in data)):
             return None
-        if require_words and not self.has_word_timestamps(data):
+        try:
+            parse_transcript(data, 0, 1, require_words=require_words)
+        except ValueError:
             return None
-        if expected_prompt and str(data.get("_clipforge_prompt", "")).strip() != expected_prompt.strip():
+        if str(data.get("_clipforge_prompt", "")).strip() != expected_prompt.strip():
             return None
         return data
 

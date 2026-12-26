@@ -11,8 +11,14 @@ from urllib.parse import parse_qs, urlparse
 
 from app.config import Settings
 from app.models import SourceMedia
-from app.utils.cache import CacheStore, SAFE_ID_RE
-from app.utils.ffmpeg import probe_duration, resolve_ffmpeg, run_command, run_ffmpeg, run_json_command
+from app.utils.cache import SAFE_ID_RE, CacheStore
+from app.utils.ffmpeg import (
+    probe_duration,
+    resolve_ffmpeg,
+    run_command,
+    run_ffmpeg,
+    run_json_command,
+)
 
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 JS_RUNTIMES = ("deno", "node", "bun", "quickjs")
@@ -148,9 +154,9 @@ def prepare_source(
         work_dir = cache.settings_dir(video_id)
         target_mp4 = cache.source_path(video_id)
     else:
-        download_dir = job_folder
-        work_dir = job_folder
-        target_mp4 = job_folder / "input.mp4"
+        download_dir = job_folder / "source"
+        work_dir = download_dir
+        target_mp4 = download_dir / "input.mp4"
 
     download_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)

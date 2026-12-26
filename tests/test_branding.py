@@ -61,12 +61,17 @@ class TestBrandingService(unittest.TestCase):
                 self.assertTrue(logo_path.is_file())
                 self.assertEqual(logo_path.stat().st_mode & 0o777, 0o600)
 
+                original = logo_path.read_bytes()
+                new_logo = svc.save_logo("my_logo", _tiny_png_data_url((1, 2, 3, 255)))
+                self.assertNotEqual(logo_path, new_logo)
+                self.assertEqual(logo_path.read_bytes(), original)
+
                 saved = svc.save_profile(
                     "channel_one",
                     BrandingConfig(
                         label="Channel One",
                         mode="cinema_frame",
-                        logo_key="my_logo",
+                        logo_key=logo_path.stem,
                         wordmark="BRAND",
                         handle="@brand",
                         accent_hex="#F4B870",

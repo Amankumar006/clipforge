@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -235,3 +236,39 @@ def probe_video_dimensions(path: Path, *, timeout: float = 30.0) -> tuple[int, i
     if rotation in (90, 270):
         width, height = height, width
     return width, height
+
+
+@lru_cache(maxsize=16)
+def choose_encoder(binary: str, preferred: str) -> str:
+    options = ("h264_videotoolbox", "libx264") if preferred == "auto" else (preferred,)
+    for encoder in options:
+        try:
+            run_ffmpeg([binary, "-v", "error", "-f", "lavfi", "-i", "color=s=320x180",
+                        "-frames:v", "1", "-c:v", encoder, "-f", "null", "-"], timeout=15)
+            return encoder
+        except CommandError:
+            if encoder == options[-1]:
+                raise
+    raise CommandError("No supported encoder")
+
+
+def encode_video(cmd: list[str], output: Path, settings, *, bitrate="6M", cwd=None) -> None:
+    """Run the same video options for clips and branding, retry only VT initialization."""
+    def run(encoder: str):
+        options = ["-c:v", encoder, "-pix_fmt", "yuv420p", "-b:v", bitrate]
+        if encoder == "libx264":
+            options.extend(["-preset", "veryfast"])
+        run_ffmpeg([*cmd, *options, "-movflags", "+faststart", str(output)],
+                   timeout=settings.ffmpeg_render_timeout_seconds, cwd=cwd,
+                   error_context="Video export")
+
+    chosen = choose_encoder(cmd[0], settings.video_encoder)
+    try:
+        run(chosen)
+    except CommandError as exc:
+        if chosen != "h264_videotoolbox" or not re.search(
+            r"(cannot create compression session|VTCompressionSession|failed to create .*session|"
+            r"-12903|hardware encoder is not available|cannot init encoder)", str(exc), re.I
+        ):
+            raise
+        run(choose_encoder(cmd[0], "libx264"))

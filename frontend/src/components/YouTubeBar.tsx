@@ -21,7 +21,6 @@ export function YouTubeBar({
   const clients = status?.clients ?? [];
   const configured = status?.configured ?? false;
   const connectedKeys = new Set(channels.map((c) => c.client_key).filter(Boolean));
-  const pendingClients = clients.filter((cl) => !connectedKeys.has(cl.key));
 
   return (
     <div className="flex flex-wrap items-center justify-start gap-2 md:justify-end">
@@ -62,10 +61,11 @@ export function YouTubeBar({
           <Youtube className="h-3.5 w-3.5 text-red-600" />
           Connect YouTube
         </button>
-      ) : pendingClients.length > 0 ? (
-        pendingClients.map((cl) => {
+      ) : clients.length > 0 ? (
+        clients.map((cl) => {
           const isBusy = connectingKey === cl.key;
-          const label = clients.length > 1 ? `Connect ${cl.label}` : 'Connect YouTube';
+          const verb = connectedKeys.has(cl.key) ? 'Add channel' : 'Connect';
+          const label = `${verb} · ${cl.label}`;
           return (
             <button
               key={cl.key}

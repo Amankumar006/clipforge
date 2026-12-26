@@ -12,12 +12,15 @@ JobStatus = Literal["queued", "processing", "completed", "failed"]
 
 class JobRequest(BaseModel):
     url: str
+    framing: Literal["smart", "center", "full"] | None = None
     captions: bool | None = None
     prompt_names: list[str] | None = None
     caption_corrections: dict[str, str] | None = None
 
 
 class ClipOutput(BaseModel):
+    job_id: str
+    filename: str
     title: str
     start: float
     end: float
@@ -123,6 +126,7 @@ class YouTubeUploadResponse(BaseModel):
     created_at: str = ""
     updated_at: str = ""
     attempts: int = 1
+    needs_verification: bool = False
 
 
 class YouTubeUploadRetryRequest(BaseModel):
@@ -207,7 +211,7 @@ class ClipMetadataResponse(BaseModel):
     profile_key: str
     profile_label: str
     cached: bool = False
-    transcript_source: Literal["ass", "candidates_excerpt", "user_context"] = "ass"
+    transcript_source: Literal["ass", "timed_words", "candidates_excerpt", "user_context"] = "ass"
     opening_excerpt: str = ""
     top_titles: list[TitleCandidateOutput] = []
     all_titles: list[TitleCandidateOutput] = []

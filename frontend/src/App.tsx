@@ -1,24 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Clapperboard, FolderOpen, Loader2, X } from 'lucide-react';
 import type {
   Clip,
   JobState,
   LibraryJob,
   YouTubeStatus,
-  YouTubeUploadRecord,
-  YouTubeUploadRequest,
 } from '@/types';
 import {
   connectYouTube,
   createJob,
   disconnectYouTubeChannel,
-  getJob,
-  getLibraryJobs,
+  type Framing,
   getYouTubeStatus,
-  getYouTubeUploads,
-  patchYouTubeUpload,
-  retryYouTubeUpload,
-  startYouTubeUpload,
 } from '@/api';
 import { ClipCard } from '@/components/ClipCard';
 import { YouTubeBar, YouTubeSetupPanel } from '@/components/YouTubeBar';
@@ -26,8 +19,10 @@ import { ScheduleModal } from '@/components/ScheduleModal';
 import { BrandModal } from '@/components/BrandModal';
 import { UploadQueuePanel } from '@/components/UploadQueuePanel';
 
-const POLL_INTERVAL_MS = 3000;
-const UPLOAD_POLL_MS = 1200;
+import { useJobHistory } from '@/hooks/useJobHistory';
+import { useJobOptions } from '@/hooks/useJobOptions';
+import { useLibrary } from '@/hooks/useLibrary';
+import { clipKey, useUploadQueue } from '@/hooks/useUploadQueue';
 
 function statusLabel(status: JobState['status']): string {
   switch (status) {
@@ -50,48 +45,30 @@ function formatLibraryLabel(job: LibraryJob): string {
   return `${job.job_id} (${job.clips.length})${when}`;
 }
 
-function clipKey(jobId: string, filename: string): string {
-  return `${jobId}/${filename}`;
-}
-
 function App() {
   const [url, setUrl] = useState('');
-  const [captions, setCaptions] = useState(true);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [job, setJob] = useState<JobState | null>(null);
+  const { captions, setCaptions, framing, setFraming, names, setNames, corrections, setCorrections, options } = useJobOptions();
+  const { libraryJobs, refreshLibrary, more, loading, error: libraryError } = useLibrary();
+  const { jobs, renders, job, jobId, setJobId, track, trackRender, clipPoll, renderPoll } = useJobHistory(refreshLibrary);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const [libraryJobs, setLibraryJobs] = useState<LibraryJob[]>([]);
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
 
   const [ytStatus, setYtStatus] = useState<YouTubeStatus | null>(null);
   const [ytConnectingKey, setYtConnectingKey] = useState<string | null>(null);
   const [showYtSetup, setShowYtSetup] = useState(false);
   const [ytBanner, setYtBanner] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
-  const [uploads, setUploads] = useState<YouTubeUploadRecord[]>([]);
+  const { uploads, latestUploadByClip, uploadPoll, handleUploadSubmit, handleRetryUpload, handleRescheduleUpload } =
+    useUploadQueue();
   const [scheduleClip, setScheduleClip] = useState<Clip | null>(null);
   const [brandClip, setBrandClip] = useState<Clip | null>(null);
 
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const refreshYouTube = useCallback(async () => {
     try {
-      const [status, uploadList] = await Promise.all([getYouTubeStatus(), getYouTubeUploads()]);
-      setYtStatus(status);
-      setUploads(uploadList);
+      setYtStatus(await getYouTubeStatus());
     } catch {
-      // Backend might be restarting; keep UI usable
-    }
-  }, []);
-
-  const refreshLibrary = useCallback(async () => {
-    try {
-      const list = await getLibraryJobs();
-      setLibraryJobs(list);
-      return list;
-    } catch {
-      return [];
+      setYtBanner({ kind: 'error', text: 'Could not refresh connected channels.' });
     }
   }, []);
 
@@ -115,93 +92,19 @@ function App() {
     }
   }, [refreshLibrary, refreshYouTube]);
 
-  const hasActiveUpload = useMemo(
-    () => uploads.some((u) => u.status === 'queued' || u.status === 'uploading'),
-    [uploads],
-  );
-
-  useEffect(() => {
-    if (!hasActiveUpload) return;
-    const timer = setInterval(() => {
-      void getYouTubeUploads()
-        .then(setUploads)
-        .catch(() => undefined);
-    }, UPLOAD_POLL_MS);
-    return () => clearInterval(timer);
-  }, [hasActiveUpload]);
-
-  const stopPolling = useCallback(() => {
-    if (pollTimer.current) {
-      clearTimeout(pollTimer.current);
-      pollTimer.current = null;
-    }
-  }, []);
-
-  const startJob = useCallback(
-    async (rawUrl: string) => {
-      const trimmed = rawUrl.trim();
-      if (!trimmed) return;
-      stopPolling();
-      setSubmitError(null);
-      setIsSubmitting(true);
-      setJob(null);
+  async function startJob(rawUrl: string) {
+    if (!rawUrl.trim() || isSubmitting) return;
+    setSubmitError(null);
+    setIsSubmitting(true);
+    try {
+      track(await createJob(rawUrl.trim(), options()));
       setSelectedLibraryId(null);
-      try {
-        const id = await createJob(trimmed, captions);
-        setJobId(id);
-        setJob({ status: 'queued', stage: 'Queued', clips: [] });
-      } catch (err) {
-        setSubmitError(err instanceof Error ? err.message : 'Could not start the job');
-        setJobId(null);
-      } finally {
-        setIsSubmitting(false);
-      }
-    },
-    [captions, stopPolling],
-  );
-
-  const isJobActive = job?.status === 'queued' || job?.status === 'processing';
-
-  useEffect(() => {
-    if (!jobId || !isJobActive) return;
-    let cancelled = false;
-
-    const poll = async () => {
-      try {
-        const next = await getJob(jobId);
-        if (cancelled) return;
-        setJob(next);
-        if (next.status === 'queued' || next.status === 'processing') {
-          pollTimer.current = setTimeout(() => {
-            void poll();
-          }, POLL_INTERVAL_MS);
-        } else if (next.status === 'completed') {
-          void refreshLibrary();
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setJob({
-            status: 'failed',
-            stage: 'Polling failed',
-            clips: [],
-            error: err instanceof Error ? err.message : 'Polling failed',
-          });
-        }
-      }
-    };
-
-    pollTimer.current = setTimeout(() => {
-      void poll();
-    }, POLL_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      if (pollTimer.current) {
-        clearTimeout(pollTimer.current);
-        pollTimer.current = null;
-      }
-    };
-  }, [jobId, isJobActive, refreshLibrary]);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Could not start the job');
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
 
   const handleConnectYouTube = async (clientKey?: string) => {
     if (!ytStatus?.configured) {
@@ -226,6 +129,7 @@ function App() {
   const handleDisconnectChannel = async (channelId: string) => {
     try {
       await disconnectYouTubeChannel(channelId);
+      setYtBanner({ kind: 'success', text: 'Channel disconnected.' });
       await refreshYouTube();
     } catch (err) {
       setYtBanner({
@@ -235,34 +139,8 @@ function App() {
     }
   };
 
-  const handleUploadSubmit = async (payload: YouTubeUploadRequest) => {
-    const record = await startYouTubeUpload(payload);
-    setUploads((prev) => [record, ...prev.filter((u) => u.upload_id !== record.upload_id)]);
-  };
-
-  const handleRetryUpload = async (uploadId: string, publishAt?: string | null) => {
-    const updated = await retryYouTubeUpload(uploadId, publishAt);
-    setUploads((prev) => [updated, ...prev.filter((u) => u.upload_id !== updated.upload_id)]);
-  };
-
-  const handleRescheduleUpload = async (uploadId: string, publishAt: string) => {
-    const updated = await patchYouTubeUpload(uploadId, { publish_at: publishAt });
-    setUploads((prev) => prev.map((u) => (u.upload_id === updated.upload_id ? updated : u)));
-  };
-
-  const latestUploadByClip = useMemo(() => {
-    const map = new Map<string, YouTubeUploadRecord>();
-    for (const u of uploads) {
-      const k = clipKey(u.job_id, u.filename);
-      if (!map.has(k)) map.set(k, u);
-    }
-    return map;
-  }, [uploads]);
-
   const reset = () => {
-    stopPolling();
     setJobId(null);
-    setJob(null);
     setSubmitError(null);
   };
 
@@ -295,7 +173,7 @@ function App() {
               <h1 className="text-xl font-semibold tracking-tight">ClipForge</h1>
             </div>
             <p className="mt-1.5 max-w-lg text-sm leading-relaxed text-zinc-500">
-              Generate vertical Shorts from a URL, preview every frame uncropped, and schedule straight to YouTube.
+              Generate vertical Shorts from a URL, choose the framing, and schedule straight to YouTube.
             </p>
           </div>
           <YouTubeBar
@@ -367,11 +245,20 @@ function App() {
                 id="burn-captions"
                 name="burn-captions"
                 type="checkbox"
-                checked={captions}
+                checked={captions ?? false}
                 onChange={(e) => setCaptions(e.target.checked)}
                 className="h-3.5 w-3.5 rounded border-zinc-300"
               />
-              Burn in captions
+              Burn in captions {captions === undefined && '(server default)'}
+            </label>
+            <label>Framing
+              <select value={framing ?? ''} onChange={(e) => setFraming(e.target.value as Framing)}
+                className="ml-2 rounded border p-1">
+                {!framing && <option value="">Server default</option>}
+                <option value="smart">Smart · face tracking</option>
+                <option value="full">Full picture · blurred background</option>
+                <option value="center">Center crop</option>
+              </select>
             </label>
             {(jobId || submitError) && (
               <button
@@ -383,7 +270,42 @@ function App() {
               </button>
             )}
           </div>
+          <details className="mt-3 text-xs text-zinc-600">
+            <summary className="cursor-pointer">Pronunciation and caption glossary</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <label>Names, separated by commas
+                <input className="block w-full rounded border p-2" value={names} onChange={(e) => setNames(e.target.value)} />
+              </label>
+              <label>Corrections, one original = replacement per line
+                <textarea className="block w-full rounded border p-2" value={corrections} onChange={(e) => setCorrections(e.target.value)} />
+              </label>
+            </div>
+            Entries are saved for this YouTube video. Clear these fields before starting an unrelated video.
+          </details>
         </section>
+
+        {[clipPoll, renderPoll, uploadPoll].map(({ lost, retry }, i) => lost && (
+          <p key={i} className="mb-3 text-xs text-amber-800">
+            {['Jobs', 'Renders', 'Uploads'][i]} · Connection lost. {lost}
+            <button className="ml-2 underline" onClick={retry}>Reconnect</button>
+          </p>
+        ))}
+        {libraryError && <button className="mb-2 text-xs" onClick={() => void refreshLibrary()}>{libraryError} · Retry</button>}
+        {(Object.keys(jobs).length > 0 || renders.length > 0) && (
+          <details className="mb-4 text-xs text-zinc-600">
+            <summary className="cursor-pointer">Recent activity · {Object.keys(jobs).length} jobs · {renders.length} renders</summary>
+            <div className="mt-2 grid max-h-48 gap-2 overflow-y-auto">
+              {Object.entries(jobs).reverse().map(([id, row]) => (
+                <button className="text-left hover:underline" key={id} onClick={() => {
+                  setJobId(id); setSelectedLibraryId(null); setSubmitError(null);
+                }}>{id} · {row.stage} {row.error}</button>
+              ))}
+              {[...renders].reverse().map((r) => (
+                <span key={r.render_id}>{r.job_id} · {r.output_filename} · {r.status} {r.error}</span>
+              ))}
+            </div>
+          </details>
+        )}
 
         {(jobId || job || submitError) && (
           <section className="mb-8 rounded-xl border border-zinc-200 bg-white px-4 py-3">
@@ -398,7 +320,7 @@ function App() {
                 <span className={isDone ? 'font-medium text-zinc-900' : 'text-zinc-600'}>
                   {job?.stage ?? (jobId ? statusLabel(activeStatus ?? 'queued') : '')}
                 </span>
-                {!isDone && jobId && <span className="text-xs text-zinc-400">· checking every 3s</span>}
+                {!isDone && jobId && !clipPoll.lost && <span className="text-xs text-zinc-400">· checking every 3s</span>}
               </div>
             )}
             {!isFailed && isDone && job?.clips.length === 0 && (
@@ -420,18 +342,15 @@ function App() {
               Saved jobs:
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {libraryJobs.slice(0, 8).map((lj) => {
+              {libraryJobs.map((lj) => {
                 const active = !job?.clips.length && selectedLibraryId === lj.job_id;
                 return (
                   <button
                     key={lj.job_id}
                     type="button"
                     onClick={() => {
-                      if (!isJobActive) {
-                        setJobId(null);
-                        setJob(null);
-                        setSubmitError(null);
-                      }
+                      setJobId(null);
+                      setSubmitError(null);
                       setSelectedLibraryId(lj.job_id);
                     }}
                     className={`rounded-full border px-3 py-1 font-mono text-[11px] transition-colors ${
@@ -444,6 +363,8 @@ function App() {
                   </button>
                 );
               })}
+              {more && <button className="text-xs underline" disabled={loading}
+                onClick={() => void refreshLibrary(true)}>Load older jobs</button>}
             </div>
           </section>
         )}
@@ -493,6 +414,7 @@ function App() {
         <BrandModal
           clip={brandClip}
           onClose={() => setBrandClip(null)}
+          onQueued={trackRender}
           onRendered={() => void refreshLibrary()}
         />
       )}
