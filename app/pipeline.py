@@ -49,6 +49,8 @@ def run_pipeline(
     cache: CacheStore,
     groq: GroqClient,
     captions_enabled: bool | None = None,
+    prompt_names: list[str] | None = None,
+    caption_corrections: dict[str, str] | None = None,
     stage_timings: dict[str, float] | None = None,
 ) -> None:
     """Execute download -> audio -> transcribe -> select -> render with cleanup."""
@@ -78,9 +80,23 @@ def run_pipeline(
             lambda: prepare_source(url, job_folder, settings, cache, on_stage=on_stage),
         )
 
+        # Load per-video glossary (Whisper prompt names + caption phrase corrections).
+        glossary = cache.load_glossary(source.video_id).merged_with(
+            names=prompt_names,
+            corrections=caption_corrections,
+        )
+        if source.video_id and (prompt_names or caption_corrections):
+            cache.save_glossary(source.video_id, glossary)
+        whisper_prompt = glossary.whisper_prompt
+
         # Skip FFmpeg audio extraction altogether when all transcripts are already cached
-        # (and contain word timestamps if captions are enabled).
-        cached_transcript = load_full_cached_transcript(source.work_dir, cache, require_words=use_captions)
+        # (with word timestamps if captions enabled, and matching any Whisper prompt).
+        cached_transcript = load_full_cached_transcript(
+            source.work_dir,
+            cache,
+            require_words=use_captions,
+            expected_prompt=whisper_prompt,
+        )
         if cached_transcript is not None:
             transcript = cached_transcript
             transcription_done = True
@@ -108,6 +124,7 @@ def run_pipeline(
                     cache,
                     groq,
                     require_words=use_captions,
+                    whisper_prompt=whisper_prompt,
                     on_stage=on_stage,
                     on_status=on_status,
                 ),
@@ -150,6 +167,8 @@ def run_pipeline(
                 settings,
                 words=transcript.words,
                 captions_enabled=use_captions,
+                caption_corrections=glossary.corrections,
+                source_duration=source.duration,
                 on_stage=on_stage,
                 on_clip=lambda clip: store.append_clip(job_id, clip),
             ),

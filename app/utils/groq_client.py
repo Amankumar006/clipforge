@@ -226,6 +226,7 @@ class GroqClient:
         chunk_path: Path,
         *,
         include_words: bool = True,
+        prompt: str = "",
         on_status: StatusCallback | None = None,
     ) -> dict[str, Any]:
         granularities = ["segment", "word"] if include_words else ["segment"]
@@ -234,6 +235,8 @@ class GroqClient:
             "response_format": "verbose_json",
             "timestamp_granularities[]": granularities,
         }
+        if prompt.strip():
+            form_fields["prompt"] = prompt.strip()[:800]
         payload = self._post_with_retry(
             TRANSCRIPTIONS_URL,
             data=form_fields,

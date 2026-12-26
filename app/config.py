@@ -54,6 +54,9 @@ class Settings:
     caption_margin_v: int = 360
     caption_min_words: int = 3
     caption_max_words: int = 5
+    smart_framing: bool = True
+    face_sample_fps: float = 2.0
+    face_model_path: Path = field(default_factory=lambda: ROOT / "app" / "assets" / "face_detection_yunet_2023mar.onnx")
     segment_seconds: int = 600
     min_chunk_seconds: float = 0.5
     clip_chunk_seconds: float = 600.0
@@ -120,6 +123,7 @@ class Settings:
             captions_enabled=_parse_bool(os.getenv("CAPTIONS_ENABLED"), True),
             ffmpeg_path=os.getenv("FFMPEG_PATH", "").strip(),
             caption_font=os.getenv("CAPTION_FONT", "Helvetica Neue").strip() or "Helvetica Neue",
+            smart_framing=_parse_bool(os.getenv("SMART_FRAMING"), True),
             groq_tpm_limit=int(os.getenv("GROQ_TPM_LIMIT", "8000")),
             max_minutes=float(os.getenv("MAX_MINUTES", "60")),
         )

@@ -199,3 +199,39 @@ def probe_duration(path: Path, *, timeout: float = 30.0) -> float:
         return float(raw)
     except ValueError as exc:
         raise CommandError(f"Could not parse duration for {path.name}: {raw!r}") from exc
+
+
+def probe_video_dimensions(path: Path, *, timeout: float = 30.0) -> tuple[int, int]:
+    """Return display-adjusted (width, height) of the primary video stream via ffprobe."""
+    data = run_json_command(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height:stream_side_data=rotation",
+            "-of",
+            "json",
+            str(path),
+        ],
+        timeout=timeout,
+        error_context=f"ffprobe dimensions ({path.name})",
+    )
+    streams = data.get("streams") or []
+    if not streams:
+        raise CommandError(f"No video stream found in {path.name}")
+    stream = streams[0]
+    width = int(stream["width"])
+    height = int(stream["height"])
+    rotation = 0
+    for side in stream.get("side_data_list") or []:
+        if "rotation" in side:
+            try:
+                rotation = int(abs(float(side["rotation"])))
+            except (TypeError, ValueError):
+                pass
+    if rotation in (90, 270):
+        width, height = height, width
+    return width, height

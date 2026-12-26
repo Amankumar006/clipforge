@@ -68,9 +68,14 @@ class JobStore:
 class JobQueue:
     """Single background worker thread executing submitted jobs sequentially."""
 
-    def __init__(self, handler: Callable[[str, str, bool | None], None]) -> None:
+    def __init__(
+        self,
+        handler: Callable[[str, str, bool | None, list[str] | None, dict[str, str] | None], None],
+    ) -> None:
         self._handler = handler
-        self._queue: queue.Queue[tuple[str, str, bool | None] | None] = queue.Queue()
+        self._queue: queue.Queue[
+            tuple[str, str, bool | None, list[str] | None, dict[str, str] | None] | None
+        ] = queue.Queue()
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -79,9 +84,16 @@ class JobQueue:
         self._thread = threading.Thread(target=self._worker, name="clipforge-worker", daemon=True)
         self._thread.start()
 
-    def submit(self, job_id: str, url: str, captions: bool | None = None) -> None:
+    def submit(
+        self,
+        job_id: str,
+        url: str,
+        captions: bool | None = None,
+        prompt_names: list[str] | None = None,
+        caption_corrections: dict[str, str] | None = None,
+    ) -> None:
         self.start()
-        self._queue.put((job_id, url, captions))
+        self._queue.put((job_id, url, captions, prompt_names, caption_corrections))
 
     def stop(self) -> None:
         if self._thread is None or not self._thread.is_alive():
@@ -95,7 +107,7 @@ class JobQueue:
             try:
                 if item is None:
                     return
-                job_id, url, captions = item
-                self._handler(job_id, url, captions)
+                job_id, url, captions, prompt_names, caption_corrections = item
+                self._handler(job_id, url, captions, prompt_names, caption_corrections)
             finally:
                 self._queue.task_done()

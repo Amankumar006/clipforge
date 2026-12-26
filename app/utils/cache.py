@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
+from app.models import VideoGlossary
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -89,15 +90,51 @@ class CacheStore:
                 return False
         return True
 
-    def load_transcript(self, work_dir: Path, chunk_stem: str, *, require_words: bool = False) -> dict | None:
+    def glossary_path(self, video_id: str) -> Path:
+        return self.video_dir(video_id) / "glossary.json"
+
+    def load_glossary(self, video_id: str | None) -> VideoGlossary:
+        if not video_id:
+            return VideoGlossary()
+        data = read_json(self.glossary_path(video_id))
+        if not isinstance(data, dict):
+            return VideoGlossary()
+        raw_names = data.get("names")
+        names = [str(n).strip() for n in raw_names if str(n).strip()] if isinstance(raw_names, list) else []
+        raw_corr = data.get("corrections")
+        corrections = (
+            {str(k).strip(): str(v).strip() for k, v in raw_corr.items() if str(k).strip()}
+            if isinstance(raw_corr, dict)
+            else {}
+        )
+        return VideoGlossary(names=names, corrections=corrections)
+
+    def save_glossary(self, video_id: str, glossary: VideoGlossary) -> None:
+        write_json_atomic(
+            self.glossary_path(video_id),
+            {"names": glossary.names, "corrections": glossary.corrections},
+        )
+
+    def load_transcript(
+        self,
+        work_dir: Path,
+        chunk_stem: str,
+        *,
+        require_words: bool = False,
+        expected_prompt: str = "",
+    ) -> dict | None:
         data = read_json(self.transcript_path(work_dir, chunk_stem))
         if not (isinstance(data, dict) and ("segments" in data or "text" in data)):
             return None
         if require_words and not self.has_word_timestamps(data):
             return None
+        if expected_prompt and str(data.get("_clipforge_prompt", "")).strip() != expected_prompt.strip():
+            return None
         return data
 
-    def save_transcript(self, work_dir: Path, chunk_stem: str, payload: dict) -> None:
+    def save_transcript(self, work_dir: Path, chunk_stem: str, payload: dict, *, prompt: str = "") -> None:
+        if prompt.strip():
+            payload = {**payload, "_clipforge_prompt": prompt.strip()}
         write_json_atomic(self.transcript_path(work_dir, chunk_stem), payload)
 
     def cleanup_temp(self, directory: Path) -> None:

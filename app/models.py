@@ -13,6 +13,8 @@ JobStatus = Literal["queued", "processing", "completed", "failed"]
 class JobRequest(BaseModel):
     url: str
     captions: bool | None = None
+    prompt_names: list[str] | None = None
+    caption_corrections: dict[str, str] | None = None
 
 
 class ClipOutput(BaseModel):
@@ -73,6 +75,36 @@ class Word:
 class Transcript:
     segments: list[Segment]
     words: list[Word]
+
+
+@dataclass(frozen=True)
+class VideoGlossary:
+    names: list[str] = field(default_factory=list)
+    corrections: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def whisper_prompt(self) -> str:
+        cleaned = [n.strip() for n in self.names if str(n).strip()]
+        return ", ".join(cleaned)[:800]
+
+    def merged_with(
+        self,
+        *,
+        names: list[str] | None = None,
+        corrections: dict[str, str] | None = None,
+    ) -> VideoGlossary:
+        merged_names = list(self.names)
+        seen = {n.strip().lower() for n in merged_names}
+        for name in names or []:
+            s = str(name).strip()
+            if s and s.lower() not in seen:
+                merged_names.append(s)
+                seen.add(s.lower())
+        merged_corr = dict(self.corrections)
+        for src, dst in (corrections or {}).items():
+            if str(src).strip():
+                merged_corr[str(src).strip()] = str(dst).strip()
+        return VideoGlossary(names=merged_names, corrections=merged_corr)
 
 
 @dataclass(frozen=True)
