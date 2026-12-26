@@ -1,0 +1,108 @@
+"""Application settings loaded from .env and environment variables."""
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader (never overrides existing environment variables or logs values)."""
+    if not path.is_file():
+        return
+    with path.open("r", encoding="utf-8") as fh:
+        for raw_line in fh:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key:
+                os.environ.setdefault(key, value)
+
+
+@dataclass(frozen=True)
+class Settings:
+    root: Path
+    base_url: str
+    jobs_dir: Path
+    cache_dir: Path
+    groq_api_key: str = field(default="", repr=False)
+    groq_model: str = "openai/gpt-oss-120b"
+    whisper_model: str = "whisper-large-v3-turbo"
+    segment_seconds: int = 600
+    min_chunk_seconds: float = 0.5
+    clip_chunk_seconds: float = 600.0
+    clip_chunk_overlap_seconds: float = 60.0
+    candidates_per_chunk: int = 3
+    top_clips: int = 5
+    max_snap_drift_seconds: float = 15.0
+    groq_tpm_limit: int = 8000
+    chunk_completion_reserve: int = 1200
+    rank_completion_reserve: int = 1500
+    max_minutes: float = 60.0
+    duration_tolerance_seconds: float = 1.0
+    metadata_timeout_seconds: float = 90.0
+    download_timeout_seconds: float = 1800.0
+    ffmpeg_audio_timeout_seconds: float = 600.0
+    ffmpeg_render_timeout_seconds: float = 300.0
+    ffprobe_timeout_seconds: float = 30.0
+    groq_timeout_seconds: float = 180.0
+    max_rate_limit_retries: int = 5
+    max_retry_wait_seconds: float = 1800.0
+    cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+    def __post_init__(self) -> None:
+        if self.max_minutes <= 0:
+            raise ValueError("MAX_MINUTES must be greater than 0")
+        if self.segment_seconds <= 0:
+            raise ValueError("segment_seconds must be greater than 0")
+        if self.groq_tpm_limit <= self.rank_completion_reserve + 500:
+            raise ValueError("GROQ_TPM_LIMIT is too low for ranking calls")
+
+    @property
+    def max_duration_seconds(self) -> float:
+        return self.max_minutes * 60.0
+
+    @property
+    def max_minutes_label(self) -> str:
+        return f"{self.max_minutes:g}"
+
+    @property
+    def max_chunk_prompt_tokens(self) -> int:
+        return max(1000, self.groq_tpm_limit - self.chunk_completion_reserve)
+
+    @property
+    def max_rank_prompt_tokens(self) -> int:
+        return max(1000, self.groq_tpm_limit - self.rank_completion_reserve)
+
+    @property
+    def cache_settings_key(self) -> str:
+        """Short fingerprint of transcription/chunking settings for cache namespacing."""
+        spec = f"whisper={self.whisper_model}|seg={self.segment_seconds}|min={self.min_chunk_seconds}"
+        return hashlib.sha256(spec.encode("utf-8")).hexdigest()[:12]
+
+    @classmethod
+    def from_env(cls, env_path: Path | None = None) -> Settings:
+        load_dotenv(env_path if env_path is not None else ROOT / ".env")
+        return cls(
+            root=ROOT,
+            base_url=os.getenv("BASE_URL", "http://localhost:8000").rstrip("/"),
+            jobs_dir=(ROOT / "jobs").resolve(),
+            cache_dir=(ROOT / "cache").resolve(),
+            groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
+            groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
+            whisper_model=os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip(),
+            groq_tpm_limit=int(os.getenv("GROQ_TPM_LIMIT", "8000")),
+            max_minutes=float(os.getenv("MAX_MINUTES", "60")),
+        )

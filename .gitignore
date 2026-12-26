@@ -1,0 +1,22 @@
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Python / virtualenv
+.venv/
+__pycache__/
+*.py[cod]
+
+# Generated media, caches, and temp files
+jobs/
+cache/
+*.tmp
+*.part
+*.ytdl
+
+# Nested frontend repo (managed in cliping/.git)
+cliping/
+
+# OS metadata
+.DS_Store

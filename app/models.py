@@ -1,0 +1,165 @@
+"""Shared typed models for API payloads and pipeline stages."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel
+
+JobStatus = Literal["queued", "processing", "completed", "failed"]
+
+
+class JobRequest(BaseModel):
+    url: str
+
+
+class ClipOutput(BaseModel):
+    title: str
+    start: float
+    end: float
+    file_url: str
+    score: float = 0.0
+    reason: str = ""
+
+
+class JobCreateResponse(BaseModel):
+    job_id: str
+
+
+class JobResponse(BaseModel):
+    status: JobStatus
+    stage: str
+    clips: list[ClipOutput] = []
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class SourceMedia:
+    path: Path
+    work_dir: Path
+    duration: float
+    video_id: str | None
+    from_cache: bool
+
+
+@dataclass(frozen=True)
+class AudioChunk:
+    path: Path
+    start: float
+    end: float
+
+    @property
+    def duration(self) -> float:
+        return max(0.0, self.end - self.start)
+
+
+@dataclass(frozen=True)
+class Segment:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
+class Sentence:
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
+class TranscriptChunk:
+    index: int
+    start: float
+    end: float
+    estimated_tokens: int
+    text: str
+
+
+@dataclass
+class ClipCandidate:
+    chunk_index: int
+    title: str
+    raw_start: float
+    raw_end: float
+    score: float
+    reason: str
+    start: float | None = None
+    end: float | None = None
+    snap_mode: str = ""
+    excerpt: str = ""
+    id: int | None = None
+
+    @property
+    def duration(self) -> float:
+        if self.start is None or self.end is None:
+            return max(0.0, self.raw_end - self.raw_start)
+        return max(0.0, self.end - self.start)
+
+    def to_dict(self) -> dict:
+        data: dict = {
+            "chunk_index": self.chunk_index,
+            "title": self.title,
+            "raw_start": self.raw_start,
+            "raw_end": self.raw_end,
+            "score": self.score,
+            "reason": self.reason,
+        }
+        if self.id is not None:
+            data["id"] = self.id
+        if self.start is not None and self.end is not None:
+            data["start"] = self.start
+            data["end"] = self.end
+            data["duration"] = round(self.duration, 3)
+            data["snap_mode"] = self.snap_mode
+        if self.excerpt:
+            data["excerpt"] = self.excerpt
+        return data
+
+
+@dataclass(frozen=True)
+class RankedClip:
+    id: int
+    title: str
+    start: float
+    end: float
+    score: float
+    reason: str
+    rank_source: str = "llm"
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "title": self.title,
+            "start": self.start,
+            "end": self.end,
+            "score": self.score,
+            "reason": self.reason,
+            "rank_source": self.rank_source,
+        }
+
+
+@dataclass
+class JobRecord:
+    status: JobStatus = "queued"
+    active_stage: str = "Queued"
+    status_note: str = ""
+    clips: list[dict] = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def display_stage(self) -> str:
+        if self.status_note:
+            return f"{self.active_stage} — {self.status_note}"
+        return self.active_stage
+
+    def snapshot(self) -> dict:
+        data: dict = {
+            "status": self.status,
+            "stage": self.display_stage,
+            "clips": list(self.clips),
+        }
+        if self.error is not None:
+            data["error"] = self.error
+        return data

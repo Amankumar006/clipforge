@@ -1,0 +1,111 @@
+"""Single subprocess and FFmpeg runner with streaming temp output, timeouts, and serialization."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+# Strictly one FFmpeg process at a time across the entire application.
+ffmpeg_lock = threading.Lock()
+
+ERROR_TAIL_BYTES = 1200
+
+
+class CommandError(RuntimeError):
+    """Raised when a subprocess times out or exits with a non-zero status."""
+
+
+def _read_tail(file_obj, max_bytes: int = ERROR_TAIL_BYTES) -> str:
+    file_obj.seek(0, os.SEEK_END)
+    size = file_obj.tell()
+    file_obj.seek(max(0, size - max_bytes))
+    return file_obj.read().decode("utf-8", errors="replace").strip()
+
+
+def run_command(
+    cmd: list[str],
+    *,
+    timeout: float,
+    cwd: Path | None = None,
+    capture_stdout_file: Any | None = None,
+    error_context: str | None = None,
+) -> None:
+    """Run a subprocess without buffering stdout/stderr in memory.
+
+    Stdout is discarded unless capture_stdout_file is supplied.
+    Stderr is streamed to a temporary file; only the trailing ERROR_TAIL_BYTES
+    are read if the command fails.
+    """
+    label = error_context or cmd[0]
+    with tempfile.TemporaryFile() as stderr_file:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd) if cwd is not None else None,
+            stdin=subprocess.DEVNULL,
+            stdout=capture_stdout_file if capture_stdout_file is not None else subprocess.DEVNULL,
+            stderr=stderr_file,
+        )
+        try:
+            returncode = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            proc.wait()
+            tail = _read_tail(stderr_file)
+            msg = f"{label} timed out after {timeout:g}s"
+            if tail:
+                msg = f"{msg}: {tail}"
+            raise CommandError(msg) from exc
+
+        if returncode != 0:
+            tail = _read_tail(stderr_file)
+            raise CommandError(tail or f"{label} failed with exit code {returncode}")
+
+
+def run_json_command(cmd: list[str], *, timeout: float, error_context: str | None = None) -> dict[str, Any]:
+    """Run a subprocess whose stdout is JSON, streaming through a temp file."""
+    with tempfile.TemporaryFile() as stdout_file:
+        run_command(cmd, timeout=timeout, capture_stdout_file=stdout_file, error_context=error_context)
+        stdout_file.seek(0)
+        try:
+            data = json.load(stdout_file)
+        except ValueError as exc:
+            raise CommandError(f"{error_context or cmd[0]} returned invalid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise CommandError(f"{error_context or cmd[0]} returned a non-object JSON payload")
+    return data
+
+
+def run_ffmpeg(cmd: list[str], *, timeout: float = 600.0, error_context: str = "ffmpeg") -> None:
+    """Serialize FFmpeg execution so only one FFmpeg process runs at a time."""
+    with ffmpeg_lock:
+        run_command(cmd, timeout=timeout, error_context=error_context)
+
+
+def probe_duration(path: Path, *, timeout: float = 30.0) -> float:
+    """Return media container duration in seconds via ffprobe."""
+    with tempfile.TemporaryFile() as stdout_file:
+        run_command(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
+            ],
+            timeout=timeout,
+            capture_stdout_file=stdout_file,
+            error_context=f"ffprobe ({path.name})",
+        )
+        stdout_file.seek(0)
+        raw = stdout_file.read().decode("utf-8", errors="replace").strip()
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise CommandError(f"Could not parse duration for {path.name}: {raw!r}") from exc
