@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -14,6 +15,23 @@ from app.utils.cache import CacheStore, SAFE_ID_RE
 from app.utils.ffmpeg import probe_duration, resolve_ffmpeg, run_command, run_ffmpeg, run_json_command
 
 YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+JS_RUNTIMES = ("deno", "node", "bun", "quickjs")
+
+
+def _yt_dlp_base_args() -> list[str]:
+    """Pass an available JS runtime so yt-dlp can solve YouTube player challenges."""
+    args = [sys.executable, "-m", "yt_dlp", "--no-playlist"]
+    for runtime in JS_RUNTIMES:
+        path = shutil.which(runtime)
+        if path:
+            args.extend(["--js-runtimes", f"{runtime}:{path}"])
+            break
+    else:
+        for fallback in ("/opt/homebrew/bin/node", "/usr/local/bin/node"):
+            if os.path.isfile(fallback) and os.access(fallback, os.X_OK):
+                args.extend(["--js-runtimes", f"node:{fallback}"])
+                break
+    return args
 
 
 def extract_youtube_id(url: str) -> str | None:
@@ -102,8 +120,9 @@ def prepare_source(
         if cached is not None:
             return cached
 
+    base_args = _yt_dlp_base_args()
     details = run_json_command(
-        [sys.executable, "-m", "yt_dlp", "--no-playlist", "--dump-single-json", "--skip-download", "--", url],
+        [*base_args, "--dump-single-json", "--skip-download", "--", url],
         timeout=settings.metadata_timeout_seconds,
         error_context="yt-dlp metadata",
     )
@@ -141,10 +160,7 @@ def prepare_source(
     try:
         run_command(
             [
-                sys.executable,
-                "-m",
-                "yt_dlp",
-                "--no-playlist",
+                *base_args,
                 "-S",
                 "res:1080,vcodec:h264,acodec:aac",
                 "--merge-output-format",

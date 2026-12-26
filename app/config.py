@@ -78,6 +78,14 @@ class Settings:
     max_rate_limit_retries: int = 5
     max_retry_wait_seconds: float = 1800.0
     cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
+    secrets_dir: Path = field(default_factory=lambda: (ROOT / ".secrets").resolve())
+    youtube_client_id: str = field(default="", repr=False)
+    youtube_client_secret: str = field(default="", repr=False)
+    youtube_client_secrets_file: Path = field(
+        default_factory=lambda: (ROOT / ".secrets" / "google_client_secret.json").resolve()
+    )
+    youtube_redirect_uri: str = "http://localhost:8000/youtube/callback"
+    frontend_url: str = "http://localhost:5173"
 
     def __post_init__(self) -> None:
         if self.max_minutes <= 0:
@@ -112,9 +120,17 @@ class Settings:
     @classmethod
     def from_env(cls, env_path: Path | None = None) -> Settings:
         load_dotenv(env_path if env_path is not None else ROOT / ".env")
+        secrets_dir = (ROOT / ".secrets").resolve()
+        secrets_file_raw = os.getenv("YOUTUBE_CLIENT_SECRETS_FILE", "").strip()
+        secrets_file = (
+            Path(secrets_file_raw).expanduser().resolve()
+            if secrets_file_raw
+            else (secrets_dir / "google_client_secret.json").resolve()
+        )
+        base_url = os.getenv("BASE_URL", "http://localhost:8000").rstrip("/")
         return cls(
             root=ROOT,
-            base_url=os.getenv("BASE_URL", "http://localhost:8000").rstrip("/"),
+            base_url=base_url,
             jobs_dir=(ROOT / "jobs").resolve(),
             cache_dir=(ROOT / "cache").resolve(),
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
@@ -126,4 +142,12 @@ class Settings:
             smart_framing=_parse_bool(os.getenv("SMART_FRAMING"), True),
             groq_tpm_limit=int(os.getenv("GROQ_TPM_LIMIT", "8000")),
             max_minutes=float(os.getenv("MAX_MINUTES", "60")),
+            secrets_dir=secrets_dir,
+            youtube_client_id=os.getenv("YOUTUBE_CLIENT_ID", "").strip(),
+            youtube_client_secret=os.getenv("YOUTUBE_CLIENT_SECRET", "").strip(),
+            youtube_client_secrets_file=secrets_file,
+            youtube_redirect_uri=os.getenv(
+                "YOUTUBE_REDIRECT_URI", f"{base_url}/youtube/callback"
+            ).strip(),
+            frontend_url=os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/"),
         )

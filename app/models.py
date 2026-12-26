@@ -37,6 +37,91 @@ class JobResponse(BaseModel):
     error: str | None = None
 
 
+class LibraryClip(BaseModel):
+    filename: str
+    title: str
+    start: float | None = None
+    end: float | None = None
+    score: float = 0.0
+    reason: str = ""
+    size_bytes: int
+    file_url: str
+
+
+class LibraryJob(BaseModel):
+    job_id: str
+    updated_at: str
+    clips: list[LibraryClip]
+
+
+class YouTubeOAuthClientInfo(BaseModel):
+    key: str
+    label: str
+    redirect_uri: str
+
+
+class YouTubeChannelInfo(BaseModel):
+    id: str
+    title: str
+    custom_url: str = ""
+    thumbnail_url: str = ""
+    connected_at: str
+    client_key: str = ""
+
+
+class YouTubeStatusResponse(BaseModel):
+    configured: bool
+    redirect_uri: str
+    secrets_file_path: str
+    clients: list[YouTubeOAuthClientInfo] = []
+    channels: list[YouTubeChannelInfo] = []
+
+
+class YouTubeConnectRequest(BaseModel):
+    client_key: str | None = None
+
+
+class YouTubeConnectResponse(BaseModel):
+    auth_url: str
+    client_key: str
+
+
+YouTubePrivacy = Literal["public", "unlisted", "private"]
+YouTubeUploadStatus = Literal["queued", "uploading", "completed", "failed"]
+
+
+class YouTubeUploadRequest(BaseModel):
+    job_id: str
+    filename: str
+    channel_id: str
+    title: str
+    description: str = ""
+    tags: list[str] = []
+    category_id: str = "24"
+    privacy_status: YouTubePrivacy = "private"
+    publish_at: str | None = None
+    made_for_kids: bool = False
+    notify_subscribers: bool = True
+    default_language: str = "en"
+    default_audio_language: str | None = None
+
+
+class YouTubeUploadResponse(BaseModel):
+    upload_id: str
+    status: YouTubeUploadStatus
+    progress: int = 0
+    channel_id: str
+    channel_title: str = ""
+    title: str
+    filename: str
+    job_id: str
+    privacy_status: YouTubePrivacy
+    publish_at: str | None = None
+    video_id: str | None = None
+    video_url: str | None = None
+    error: str | None = None
+
+
 @dataclass(frozen=True)
 class SourceMedia:
     path: Path
