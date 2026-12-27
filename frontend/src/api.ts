@@ -1,5 +1,7 @@
+import type { Edit, Track } from './studio';
 import type {
   BrandingConfig,
+  Clip,
   BrandingJobRecord,
   BrandingPreviewResponse,
   BrandingProfile,
@@ -258,3 +260,20 @@ export async function applyBranding(
 export async function getBrandingJob(renderId: string, signal?: AbortSignal): Promise<BrandingJobRecord> {
   return request(`/branding/jobs/${encodeURIComponent(renderId)}`, 'Failed to fetch branding status', { signal });
 }
+
+export const sampleVideo = API_BASE + '/studio/sample/video.mp4';
+
+const studioPath = (clip: Clip) =>
+  `/studio/${encodeURIComponent(clip.job_id)}/${encodeURIComponent(clip.filename)}`;
+
+export const readTrack = (clip: Clip, signal?: AbortSignal) =>
+  request<Track>(studioPath(clip), 'Could not open this clip', { signal });
+
+export const prepareTrack = (clip: Clip) =>
+  request<Track>(studioPath(clip) + '/preview', 'Could not prepare the caption track', { method: 'POST' });
+
+export const cleanVideo = (clip: Clip, revision: string) =>
+  API_BASE + studioPath(clip) + '/preview?revision=' + encodeURIComponent(revision);
+
+export const saveEdit = (clip: Clip, body: Edit) =>
+  request<Clip>(studioPath(clip) + '/export', 'Could not export this cut', { method: 'POST', body });

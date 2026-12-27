@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { FolderOpen, Loader2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, Clapperboard, Library, Loader2, Plus, Search, X, Youtube } from 'lucide-react';
 import type {
   Clip,
-  JobState,
   LibraryJob,
   YouTubeStatus,
 } from '@/types';
@@ -13,6 +12,9 @@ import {
   type Framing,
   getYouTubeStatus,
 } from '@/api';
+import { ClipStudio } from '@/components/ClipStudio';
+import { StudioDialog } from '@/components/StudioDialog';
+import { sampleClip } from '@/studio';
 import { ClipCard } from '@/components/ClipCard';
 import { YouTubeBar, YouTubeSetupPanel } from '@/components/YouTubeBar';
 import { ScheduleModal } from '@/components/ScheduleModal';
@@ -24,19 +26,6 @@ import { useJobOptions } from '@/hooks/useJobOptions';
 import { useLibrary } from '@/hooks/useLibrary';
 import { clipKey, useUploadQueue } from '@/hooks/useUploadQueue';
 
-function statusLabel(status: JobState['status']): string {
-  switch (status) {
-    case 'queued':
-      return 'Queued';
-    case 'processing':
-      return 'Processing';
-    case 'completed':
-      return 'Completed';
-    case 'failed':
-      return 'Failed';
-  }
-}
-
 function formatLibraryLabel(job: LibraryJob): string {
   const date = new Date(job.updated_at);
   const when = Number.isNaN(date.getTime())
@@ -46,6 +35,13 @@ function formatLibraryLabel(job: LibraryJob): string {
 }
 
 function App() {
+  const [panel, setPanel] = useState<'new' | 'activity' | 'channels' | null>(null);
+  const [selection, setSelection] = useState('');
+  const [query, setQuery] = useState('');
+  const guard = useRef({ blocked: false, dirty: false });
+  const onGuard = useCallback((blocked: boolean, dirty: boolean) => { guard.current = { blocked, dirty }; }, []);
+  const safeToLeave = () => !guard.current.blocked && (!guard.current.dirty ||
+    window.confirm('Discard unsaved edits and switch clips?'));
   const [url, setUrl] = useState('');
   const { captions, setCaptions, framing, setFraming, names, setNames, corrections, setCorrections, options } = useJobOptions();
   const { libraryJobs, refreshLibrary, more, loading, error: libraryError } = useLibrary();
@@ -74,12 +70,7 @@ function App() {
 
   useEffect(() => {
     void refreshYouTube();
-    void refreshLibrary().then((list) => {
-      if (list.length > 0) {
-        setSelectedLibraryId((prev) => prev ?? list[0].job_id);
-      }
-    });
-
+    void refreshLibrary();
     const params = new URLSearchParams(window.location.search);
     const ytParam = params.get('youtube');
     if (ytParam === 'connected') {
@@ -93,12 +84,18 @@ function App() {
   }, [refreshLibrary, refreshYouTube]);
 
   async function startJob(rawUrl: string) {
-    if (!rawUrl.trim() || isSubmitting) return;
+    if (!rawUrl.trim() || isSubmitting || !safeToLeave()) return;
     setSubmitError(null);
     setIsSubmitting(true);
     try {
       track(await createJob(rawUrl.trim(), options()));
       setSelectedLibraryId(null);
+      setSelection('');
+      setQuery('');
+      setPanel(null);
+      setUrl('');
+      setNames('');
+      setCorrections('');
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Could not start the job');
     } finally {
@@ -108,10 +105,12 @@ function App() {
 
   const handleConnectYouTube = async (clientKey?: string) => {
     if (!ytStatus?.configured) {
+      setPanel('channels');
       setShowYtSetup(true);
       setScheduleClip(null);
       return;
     }
+    if (!safeToLeave()) return;
     setYtConnectingKey(clientKey ?? 'default');
     setYtBanner(null);
     try {
@@ -139,80 +138,89 @@ function App() {
     }
   };
 
-  const reset = () => {
-    setJobId(null);
-    setSubmitError(null);
-  };
+  const clips = useMemo(() => {
+    if (jobId) return job?.clips ?? [];
+    if (selectedLibraryId) return libraryJobs.find((row) => row.job_id === selectedLibraryId)?.clips ?? [];
+    return [sampleClip, ...libraryJobs.flatMap((project) => project.clips)];
+  }, [job, jobId, libraryJobs, selectedLibraryId]);
+  const keyOf = (item: Clip) => clipKey(item.job_id, item.filename);
+  const active = clips.find((item) => keyOf(item) === selection) ?? (jobId || selectedLibraryId ? clips[0] : sampleClip);
+  const matches = clips.filter((item) => (item.title + ' ' + item.filename).toLowerCase().includes(query.toLowerCase()));
+  const pending = uploads.filter((item) => ['uploading', 'queued'].includes(item.status)).length +
+    renders.filter((item) => ['rendering', 'queued'].includes(item.status)).length +
+    Object.values(jobs).filter((item) => ['processing', 'queued'].includes(item.status)).length;
+  const polls = [clipPoll, renderPoll, uploadPoll];
+  function project(saved: string | null, recent: string | null = null) {
+    if (!safeToLeave()) return;
+    setJobId(recent);
+    setSelectedLibraryId(saved);
+    const first = libraryJobs.find((item) => item.job_id === saved)?.clips[0];
+    setSelection(first ? keyOf(first) : '');
+    setQuery('');
+    setPanel(null);
+  }
 
-  const activeLibraryJob = useMemo(
-    () => libraryJobs.find((j) => j.job_id === selectedLibraryId) ?? null,
-    [libraryJobs, selectedLibraryId],
-  );
+  return (<>
+    <div className="cf-app">
+      <header className="cf-top">
+        <div className="wordmark"><img src="/clipforge.svg" alt="" width="34" height="34" />
+          <h1>ClipForge</h1><span>Studio</span></div>
+        <div className="top-actions">
+          <button aria-label="Activity" onClick={() => setPanel('activity')}><Activity /><span>Activity</span>
+            {pending > 0 && <b>{pending}</b>}</button>
+          <button aria-label="YouTube channels" onClick={() => setPanel('channels')}><Youtube />
+            <span>Channels{ytStatus?.channels.length ? ' · ' + ytStatus.channels.length : ''}</span></button>
+          <button className="cf-btn new" onClick={() => { setSubmitError(null); setPanel('new'); }}><Plus />New project</button>
+        </div>
+      </header>
 
-  const activeStatus = job?.status;
-  const isDone = activeStatus === 'completed';
-  const isFailed = activeStatus === 'failed' || submitError !== null;
-  const errorMessage = submitError ?? job?.error;
-
-  const displayedClips =
-    job && job.clips.length > 0 ? job.clips : activeLibraryJob ? activeLibraryJob.clips : [];
-  const displayedLabel =
-    job && job.clips.length > 0
-      ? `Current job · ${jobId}`
-      : activeLibraryJob
-        ? `Saved clips · ${activeLibraryJob.job_id}`
-        : null;
-
-  return (
-    <div className="min-h-screen bg-zinc-50 text-zinc-900 antialiased">
-      <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
-        <header className="mb-8 flex flex-col gap-5 border-b border-zinc-200 pb-6 md:flex-row md:items-start md:justify-between">
-          <div>
-            <div className="flex items-center gap-2">
-              <img src="/clipforge.svg" alt="" width="32" height="32" />
-              <h1 className="text-xl font-semibold tracking-tight">ClipForge</h1>
-            </div>
-            <p className="mt-1.5 max-w-lg text-sm leading-relaxed text-zinc-500">
-              Generate vertical Shorts from a URL, choose the framing, and schedule straight to YouTube.
-            </p>
+      {ytBanner && <div role="status" className="studio-message">{ytBanner.text}
+        <button aria-label="Dismiss" onClick={() => setYtBanner(null)}><X /></button></div>}
+      <div className="desk">
+        <aside className="library">
+          <div className="library-head">
+            <h2><Library /> Clip library <span>{clips.length}</span></h2>
+            <select aria-label="Project" value={jobId ? 'current' : selectedLibraryId ?? ''}
+              onChange={(e) => project(e.target.value || null)}>
+              <option value="">All projects</option>
+              {jobId && <option value="current">Current job · {jobId}</option>}
+              {libraryJobs.map((saved) => <option key={saved.job_id} value={saved.job_id}>{formatLibraryLabel(saved)}</option>)}
+            </select>
+            <label className="find"><Search /><input type="search" aria-label="Search clips"
+              value={query} placeholder="Search clips" onChange={(e) => setQuery(e.target.value)} /></label>
           </div>
-          <YouTubeBar
-            status={ytStatus}
-            connectingKey={ytConnectingKey}
-            onToggleSetup={() => setShowYtSetup((v) => !v)}
-            onConnect={(clientKey) => void handleConnectYouTube(clientKey)}
-            onDisconnect={(id) => void handleDisconnectChannel(id)}
-          />
-        </header>
-
-        {ytStatus && !ytStatus.configured && showYtSetup && (
-          <YouTubeSetupPanel
-            status={ytStatus}
-            onRefresh={() => void refreshYouTube()}
-            onClose={() => setShowYtSetup(false)}
-          />
-        )}
-
-        {ytBanner && (
-          <div
-            className={`mb-6 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
-              ytBanner.kind === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-red-200 bg-red-50 text-red-700'
-            }`}
-          >
-            <span>{ytBanner.text}</span>
-            <button
-              type="button"
-              onClick={() => setYtBanner(null)}
-              className="rounded p-0.5 hover:bg-black/5"
-            >
-              <X className="h-4 w-4" />
-            </button>
+          <div className="clip-list">
+            {matches.map((item) => <ClipCard clip={item} key={keyOf(item)} active={item === active}
+              upload={latestUploadByClip.get(keyOf(item))}
+              select={() => { if (item !== active && safeToLeave()) setSelection(keyOf(item)); }} />)}
+            {!matches.length && <p>{query ? 'No matching clips.' : loading ? 'Reading library…' : 'No clips yet.'}</p>}
+            {more && <button className="cf-btn" disabled={loading} onClick={() => void refreshLibrary(true)}>Load older jobs</button>}
           </div>
-        )}
+          <div className="library-foot">
+            {active?.reason && <p>{active.reason}</p>}
+            {libraryError || polls.some((poll) => poll.lost) ?
+              <button onClick={() => { void refreshLibrary(); polls.forEach((poll) => poll.retry()); void refreshYouTube(); }}>
+                Connection lost · Retry</button> : <span><i /> {loading ? 'Loading projects…' : 'Local workspace'}</span>}
+          </div>
+        </aside>
 
-        <section className="mb-8 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm sm:p-5">
+        <div className="work-area">
+          {jobId && <div className="job-status" role="status">
+            {(!job || ['queued', 'processing'].includes(job.status)) && <Loader2 className="animate-spin" />}
+            <span>{job?.stage ?? 'Checking job…'} {job?.error}</span>
+            <button onClick={() => project(null)}>All projects</button>
+          </div>}
+          {active ? <ClipStudio key={keyOf(active)} clip={active} onGuard={onGuard}
+            onBrand={setBrandClip} onSchedule={setScheduleClip} uploadFor={(item) => latestUploadByClip.get(keyOf(item))}
+            onSaved={() => void refreshLibrary()} />
+            : <div className="wait"><Clapperboard />{job?.status === 'failed' ? 'Job failed' :
+              job?.status === 'completed' ? 'No clips returned' : jobId ? 'Waiting for the first clip…' : 'No clips available'}
+              <button className="cf-btn" onClick={() => project(null)}>Back to library</button></div>}
+        </div>
+      </div>
+    </div>
+    {panel === 'new' && <StudioDialog title="New project" close={() => { if (!isSubmitting) setPanel(null); }} wide>
+      <p className="mb-4 text-sm text-zinc-600">Paste a video URL you have permission to use. Groq processes the audio and transcript.</p>
           <form
             className="flex flex-col gap-3 sm:flex-row"
             onSubmit={(e) => {
@@ -223,12 +231,13 @@ function App() {
             <input
               id="video-url"
               name="video-url"
+              aria-label="Source video URL"
               type="url"
               required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://www.youtube.com/watch?v=…"
-              className="h-11 flex-1 rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder-zinc-400 outline-none transition-colors focus:border-zinc-900"
+              className="h-11 min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder-zinc-400 outline-none transition-colors focus:border-zinc-900"
             />
             <button
               type="submit"
@@ -260,15 +269,6 @@ function App() {
                 <option value="center">Center crop</option>
               </select>
             </label>
-            {(jobId || submitError) && (
-              <button
-                type="button"
-                onClick={reset}
-                className="text-zinc-500 underline-offset-2 transition-colors hover:text-zinc-900 hover:underline"
-              >
-                New job
-              </button>
-            )}
           </div>
           <details className="mt-3 text-xs text-zinc-600">
             <summary className="cursor-pointer">Pronunciation and caption glossary</summary>
@@ -280,125 +280,45 @@ function App() {
                 <textarea className="block w-full rounded border p-2" value={corrections} onChange={(e) => setCorrections(e.target.value)} />
               </label>
             </div>
-            Entries are saved for this YouTube video. Clear these fields before starting an unrelated video.
+            Entries are saved for this YouTube video. These fields clear when the job starts.
           </details>
-        </section>
-
-        {[clipPoll, renderPoll, uploadPoll].map(({ lost, retry }, i) => lost && (
-          <p key={i} className="mb-3 text-xs text-amber-800">
-            {['Jobs', 'Renders', 'Uploads'][i]} · Connection lost. {lost}
-            <button className="ml-2 underline" onClick={retry}>Reconnect</button>
-          </p>
-        ))}
-        {libraryError && <button className="mb-2 text-xs" onClick={() => void refreshLibrary()}>{libraryError} · Retry</button>}
-        {(Object.keys(jobs).length > 0 || renders.length > 0) && (
-          <details className="mb-4 text-xs text-zinc-600">
-            <summary className="cursor-pointer">Recent activity · {Object.keys(jobs).length} jobs · {renders.length} renders</summary>
-            <div className="mt-2 grid max-h-48 gap-2 overflow-y-auto">
-              {Object.entries(jobs).reverse().map(([id, row]) => (
-                <button className="text-left hover:underline" key={id} onClick={() => {
-                  setJobId(id); setSelectedLibraryId(null); setSubmitError(null);
-                }}>{id} · {row.stage} {row.error}</button>
-              ))}
-              {[...renders].reverse().map((r) => (
-                <span key={r.render_id}>{r.job_id} · {r.output_filename} · {r.status} {r.error}</span>
-              ))}
-            </div>
-          </details>
+      {submitError && <p role="alert" className="mt-3 text-sm text-red-700">{submitError}</p>}
+    </StudioDialog>}
+    {panel === 'channels' && <StudioDialog title="YouTube channels" close={() => setPanel(null)} wide>
+      <div className="mb-4 text-sm text-zinc-600">Manage channels here. Choose Export on a clip to schedule it.</div>
+          <YouTubeBar
+            status={ytStatus}
+            connectingKey={ytConnectingKey}
+            onToggleSetup={() => setShowYtSetup((v) => !v)}
+            onConnect={(clientKey) => void handleConnectYouTube(clientKey)}
+            onDisconnect={(id) => void handleDisconnectChannel(id)}
+          />
+        {ytStatus && !ytStatus.configured && showYtSetup && (
+          <YouTubeSetupPanel
+            status={ytStatus}
+            onRefresh={() => void refreshYouTube()}
+            onClose={() => setShowYtSetup(false)}
+          />
         )}
 
-        {(jobId || job || submitError) && (
-          <section className="mb-8 rounded-xl border border-zinc-200 bg-white px-4 py-3">
-            {isFailed ? (
-              <p className="text-sm text-red-600">
-                <span className="font-medium">{job?.stage ?? 'Request failed'}</span>
-                <span className="block">{errorMessage ?? 'The job failed. Check your server and try again.'}</span>
-              </p>
-            ) : (
-              <div className="flex items-center gap-2 text-sm">
-                {!isDone && <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />}
-                <span className={isDone ? 'font-medium text-zinc-900' : 'text-zinc-600'}>
-                  {job?.stage ?? (jobId ? statusLabel(activeStatus ?? 'queued') : '')}
-                </span>
-                {!isDone && jobId && !clipPoll.lost && <span className="text-xs text-zinc-400">· checking every 3s</span>}
-              </div>
-            )}
-            {!isFailed && isDone && job?.clips.length === 0 && (
-              <p className="mt-1 text-sm text-zinc-500">The job finished, but no clips were returned.</p>
-            )}
-          </section>
-        )}
-
+    </StudioDialog>}
+    {panel === 'activity' && <StudioDialog title="Activity" close={() => setPanel(null)} wide>
+      {polls.map(({ lost, retry }, i) => lost && <p className="mb-2 text-sm text-amber-800" key={i}>
+        {['Jobs', 'Renders', 'Uploads'][i]} · {lost} <button className="underline" onClick={retry}>Retry</button></p>)}
+      <div className="space-y-2 text-sm">
+        {!Object.keys(jobs).length && !renders.length && !uploads.length && <p>No recent jobs, renders or uploads.</p>}
+        {Object.entries(jobs).reverse().map(([id, row]) =>
+          <button className="block w-full rounded-lg bg-zinc-100 p-3 text-left" key={id}
+            onClick={() => project(null, id)}>{id} · {row.stage} {row.error}</button>)}
+        {[...renders].reverse().map((row) => <p key={row.render_id}>{row.output_filename} · {row.status} {row.error}</p>)}
+      </div>
         <UploadQueuePanel
           uploads={uploads}
           onRetry={handleRetryUpload}
           onReschedule={handleRescheduleUpload}
         />
 
-        {libraryJobs.length > 0 && (
-          <section className="mb-6 flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-500">
-              <FolderOpen className="h-3.5 w-3.5" />
-              Saved jobs:
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {libraryJobs.map((lj) => {
-                const active = !job?.clips.length && selectedLibraryId === lj.job_id;
-                return (
-                  <button
-                    key={lj.job_id}
-                    type="button"
-                    onClick={() => {
-                      setJobId(null);
-                      setSubmitError(null);
-                      setSelectedLibraryId(lj.job_id);
-                    }}
-                    className={`rounded-full border px-3 py-1 font-mono text-[11px] transition-colors ${
-                      active
-                        ? 'border-zinc-900 bg-zinc-900 text-white'
-                        : 'border-zinc-200 bg-white text-zinc-600 hover:border-zinc-400 hover:text-zinc-900'
-                    }`}
-                  >
-                    {formatLibraryLabel(lj)}
-                  </button>
-                );
-              })}
-              {more && <button className="text-xs underline" disabled={loading}
-                onClick={() => void refreshLibrary(true)}>Load older jobs</button>}
-            </div>
-          </section>
-        )}
-
-        {displayedClips.length > 0 ? (
-          <section>
-            <div className="mb-4 flex items-center justify-between gap-2">
-              <h2 className="text-sm font-medium text-zinc-700">
-                {displayedClips.length} clip{displayedClips.length === 1 ? '' : 's'}
-                {displayedLabel && <span className="ml-2 font-mono text-xs text-zinc-400">{displayedLabel}</span>}
-              </h2>
-            </div>
-            {/* Wider 3-column desktop grid keeps native video controls unclipped and full 9:16 frames sharp */}
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {displayedClips.map((clip, i) => (
-                <ClipCard
-                  key={`${clip.job_id}-${clip.filename}-${i}`}
-                  clip={clip}
-                  upload={latestUploadByClip.get(clipKey(clip.job_id, clip.filename))}
-                  onBrand={(selected) => setBrandClip(selected)}
-                  onSchedule={(selected) => setScheduleClip(selected)}
-                />
-              ))}
-            </div>
-          </section>
-        ) : (
-          !jobId &&
-          !submitError && (
-            <div className="rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-10 text-center">
-              <p className="text-sm text-zinc-500">Paste a video URL above to generate Shorts.</p>
-            </div>
-          )
-        )}
-      </div>
+    </StudioDialog>}
 
       {scheduleClip && (
         <ScheduleModal
@@ -418,7 +338,7 @@ function App() {
           onRendered={() => void refreshLibrary()}
         />
       )}
-    </div>
+    </>
   );
 }
 

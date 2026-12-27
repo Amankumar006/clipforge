@@ -12,8 +12,20 @@ from pathlib import Path
 
 from app.config import Settings
 from app.models import CaptionCue, CaptionStyle, RankedClip, StudioEdit
-from app.services.captions import ass_header, escape_ass_text, format_ass_timestamp, parse_ass_lines
-from app.services.library import ReadyClip, clip_url, identity, number, resolve_clip, stage_export
+from app.services.captions import (
+    ass_header,
+    escape_ass_text,
+    format_ass_timestamp,
+    parse_ass_lines,
+)
+from app.services.library import (
+    ReadyClip,
+    clip_url,
+    identity,
+    number,
+    resolve_clip,
+    stage_export,
+)
 from app.services.render import render_clips
 from app.utils.cache import CacheStore
 from app.utils.ffmpeg import encode_video, probe_duration, resolve_ffmpeg

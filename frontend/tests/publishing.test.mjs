@@ -143,3 +143,70 @@ test('a ninth failed upload is actionable, unconfirmed outcomes cannot be retrie
   uploads[8].needs_verification = true;
   assert.equal(button('Retry'), undefined);
 });
+
+const studio = load('studio.ts', { './api': { sampleVideo: '/local-sample' } });
+
+test('trim limits, subtitle order, burned captions and time formatting', () => {
+  const { clock, initialEdit, sampleTrack, validation } = studio;
+  const edit = initialEdit(sampleTrack);
+  assert.equal(validation(edit, 6), '');
+  assert.equal(clock(59.999, true), '01:00.00');
+  assert.ok(validation({ ...edit, start: 5.6 }, 6));
+  assert.ok(validation({ ...edit, end: 6.8 }, 6));
+  assert.ok(validation({ ...edit, cues: edit.cues.slice().reverse() }, 6));
+  assert.deepEqual(initialEdit({ ...sampleTrack, needs_preview: true }).cues, []);
+});
+
+test('insertion splits a line without mutating it or overlapping its neighbor', () => {
+  const { insertCue, sampleTrack } = studio;
+  const rows = sampleTrack.cues;
+  assert.equal(insertCue(rows, 0, 6), rows);
+  const split = insertCue(rows, 1.23, 6);
+  assert.equal(rows[0].end, 2);
+  assert.equal(split[0].end, 1.23);
+  assert.equal(split[1].start, 1.23);
+  assert.equal(split[1].end, 2);
+  assert.equal(insertCue(rows.slice(1), 1, 6)[0].end, 2);
+});
+
+test('studio undo and redo, a new edit clears redo and only one save runs', async () => {
+  let index = 0;
+  const state = [];
+  const react = {
+    useState(initial) {
+      const key = index++;
+      if (!(key in state)) state[key] = typeof initial === 'function' ? initial() : initial;
+      return [state[key], (next) => {
+        state[key] = typeof next === 'function' ? next(state[key]) : next;
+      }];
+    },
+    useRef(value) { return react.useState({ current: value })[0]; },
+    useEffect() {},
+    useCallback(fn) { return fn; },
+  };
+  const calls = [];
+  const { useStudio } = load('hooks/useStudio.ts', {
+    react, '@/studio': studio, './useLatestRequest': load('hooks/useLatestRequest.ts', { react }),
+    '@/api': {
+      readTrack: async () => ({ revision: 'original' }),
+      saveEdit: async (_, edit) => { calls.push(edit); return { filename: 'edited.mp4' }; },
+    },
+  });
+  const render = () => { index = 0; return useStudio(studio.sampleClip, () => {}, () => {}); };
+  render().change({ start: 1.5 });
+  assert.ok(render().dirty);
+  render().undo();
+  assert.equal(render().edit.start, 0);
+  render().undo(true);
+  assert.equal(render().edit.start, 1.5);
+  render().undo();
+  render().change({ end: 4.5 });
+  assert.equal(render().canRedo, false);
+  await Promise.all([render().run('save'), render().run('save')]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].revision, 'original');
+  assert.equal(calls[0].end, 4.5);
+  assert.equal(render().result.filename, 'edited.mp4');
+  render().change({ start: 1 });
+  assert.equal(render().result, null);
+});

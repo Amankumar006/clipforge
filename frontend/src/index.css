@@ -1,3 +1,230 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Editing surface */
+.cf-app {
+  --bg:#101014; --panel:#19191f; --line:#303039; --muted:#aaaab9; --ink:#f6f6fb;
+  --accent:#b9a5ff; --tint:#2e2745;
+  background:var(--bg); color:var(--ink); color-scheme:dark;
+  height:100dvh; min-height:680px; display:flex; flex-direction:column;
+  font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.cf-app :is(button,a,input,select,textarea):focus-visible, .studio-dialog :focus-visible {
+  outline:2px solid #b4a2ff; outline-offset:2px;
+}
+.cf-app :is(button,select,summary) { cursor:pointer }
+.cf-app button:disabled, .cf-app fieldset:disabled, .cf-btn:disabled { opacity:.48; cursor:not-allowed }
+.cf-app svg, .cf-btn svg, .dialog-title svg { height:17px; width:17px; flex:none; stroke-width:1.85 }
+.cf-app :is(h1,h2,h3) { font-weight:600; letter-spacing:-.025em }
+.cf-app button, .cf-btn { transition:background-color .14s, color .14s, border-color .14s }
+.cf-app small { color:var(--muted); font-size:12px }
+.cf-top, .top-actions, .wordmark, .top-actions button, .cf-btn, .editor-bar, .history-buttons,
+.transport, .transport>div, .tool-tabs, .tool-tabs button, .line-head, .line-head h3,
+.library h2, .clip-option, .find, .wait, .cue-head, .field-row, .dialog-title, .studio-message, .job-status {
+  display:flex; align-items:center; gap:9px;
+}
+.cf-top { justify-content:space-between; min-height:68px; padding:0 24px; background:#16161b; border-bottom:1px solid var(--line) }
+.wordmark h1 { font-size:20px; letter-spacing:-.055em }
+.wordmark span { color:var(--muted); padding-left:16px; margin-left:8px; border-left:1px solid #40404a }
+.top-actions button, .cf-btn { color:#d3d3e1; font-size:13px; font-weight:550; padding:0 12px; border-radius:8px; min-height:36px; justify-content:center }
+.top-actions b { background:#a694f2; color:#17141f; border-radius:50%; min-width:18px }
+.cf-btn { background:#26262e; border:1px solid #393943; color:#f3f2ff }
+.cf-app button:not(:disabled):hover, .cf-btn:hover { background-color:#35353f; color:white }
+.cf-btn.primary, .cf-app .cf-btn.primary { background:#bba9ff; color:#211738; border:1px solid #c8baff; font-weight:650; padding:0 17px }
+.cf-app .cf-btn.primary:not(:disabled):hover, .cf-btn.primary:hover { background:#d1c4ff; color:#211738 }
+.top-actions .new { color:#fff; margin-left:6px }
+.desk { display:grid; grid-template-columns:clamp(232px,19vw,320px) minmax(0,1fr); flex:1; min-height:0 }
+.library, .work-area, .studio-main, .monitor, .inspector { display:flex; flex-direction:column; min-width:0; min-height:0 }
+.library { background:var(--panel); border-right:1px solid var(--line) }
+.library-head { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:22px 17px 14px }
+.library h2 { font-size:15px; margin-bottom:8px }
+.library h2 span { font-size:12px; font-weight:500; color:#cac9d5; padding:1px 7px; border-radius:6px; background:#303039; margin-left:auto }
+.find, .library select { min-width:0; width:100%; border:1px solid #35353d; border-radius:8px; height:36px; padding:0 10px; font-size:13px; background:#212128 }
+.find { background:#141419; color:#9494a5 }
+.find input { border:0; width:100%; min-width:0; background:none; color:var(--ink) }
+.cf-app .find input:focus-visible { outline:none }
+.find:focus-within { border-color:var(--accent) }
+.clip-list { flex:1; overflow:auto; padding:0 10px 12px }
+.clip-list>p { margin:14px 9px; color:var(--muted); font-size:13px }
+.clip-option { width:100%; text-align:left; padding:10px; gap:12px; border:1px solid transparent; border-radius:10px; margin-bottom:6px }
+.clip-option[aria-pressed=true] { background:#2b273b; border-color:#7b65ba }
+.clip-option>svg { color:#c7b6ff; margin-left:auto }
+.thumb { display:grid; place-items:center; position:relative; width:48px; aspect-ratio:9/16; flex:none; border-radius:5px; overflow:hidden; background:#101017 }
+.thumb video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover }
+.clip-info { min-width:0; display:grid; gap:6px; overflow-wrap:anywhere }
+.clip-info strong { font-size:13px; font-weight:600; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden }
+.library-foot { padding:18px; font-size:12px; color:var(--muted); border-top:1px solid var(--line) }
+.library-foot p { margin-bottom:16px; max-height:110px; overflow:auto; overflow-wrap:anywhere }
+.library-foot i { display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:#78d7ae }
+.library-foot button { color:#ffc28b }
+.studio-main { position:relative; flex:1 }
+.editor-bar { padding:13px 22px; border-bottom:1px solid var(--line); background:var(--panel); gap:18px }
+.clip-name { margin-right:auto; min-width:0 }
+.clip-name h2, .clip-name small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.clip-name h2 { font-size:16px }
+.history-buttons, .transport>div { gap:4px }
+.history-buttons button, .transport button, .dialog-title button, .remove, .studio-message button {
+  display:grid; place-items:center; width:32px; height:32px; border-radius:7px; color:#cccbd8;
+}
+.studio-body { display:grid; min-height:0; min-width:0; flex:1; grid-template-columns:minmax(0,1fr) clamp(290px,24vw,370px);
+  grid-template-rows:minmax(0,1fr) auto; grid-template-areas:"preview tools" "timeline tools" }
+.monitor { grid-area:preview }
+.stage { flex:1; min-height:0; display:grid; place-items:center; padding:20px;
+  background:radial-gradient(#2a2933 .72px,transparent .9px) center/15px 15px,#101014; container-type:size }
+.screen { width:min(100cqw,56.25cqh); aspect-ratio:9/16; position:relative; background:#080809;
+  border-radius:10px; overflow:hidden; box-shadow:0 8px 35px #0008,0 0 0 1px #ffffff1a; container-type:inline-size }
+.screen video { position:absolute; inset:0; width:100%; height:100%; cursor:pointer; object-fit:contain }
+.screen:fullscreen { border-radius:0; width:100%; height:100%; background:black }
+.screen:fullscreen .subtitle { font-size:3.5vh !important }
+.subtitle { position:absolute; left:6%; right:6%; pointer-events:none; text-align:center; font-family:Arial,sans-serif; font-weight:800;
+  line-height:1.13; overflow-wrap:anywhere; text-shadow:0 1px 2px #000; -webkit-text-stroke:.48cqw #080808; paint-order:stroke fill }
+.opening { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; color:#ccc2ed; font-size:13px; pointer-events:none }
+.play-failed { position:absolute; inset:20% 10%; text-align:center; color:#ffbaa8 }
+.transport { display:grid; grid-template-columns:1fr auto 1fr; background:#16161c; padding:9px 19px; border-block:1px solid var(--line) }
+.transport>div:last-child { justify-content:flex-end }
+.transport span, .line-head span, .jump, .ruler, .seconds { font:12px ui-monospace,SFMono-Regular,Consolas,monospace; font-variant-numeric:tabular-nums }
+.transport button.play { background:#edeaf9; color:#161321; width:36px; height:36px; border-radius:50%; margin:0 4px }
+.transport button.play svg { fill:currentColor; width:16px }
+.transport button.play:not(:disabled):hover { background:var(--accent); color:#15151d }
+
+/* Time tracks */
+.timeline { grid-area:timeline; min-width:0; padding:14px 24px 20px 20px; background:var(--panel) }
+.line-head { justify-content:space-between; margin-bottom:12px }
+.line-head span { color:var(--muted); font-size:11px }
+.tracks { display:flex; gap:14px }
+.track-icons { padding-top:20px; display:grid; grid-template-rows:50px 28px; align-items:center; gap:5px; color:#a9a8bd }
+.track-body { flex:1; position:relative; min-width:0 }
+.ruler { display:flex; justify-content:space-between; color:#a5a5b7; font-size:10px; height:20px }
+.strip { height:50px; background:#292934; border-radius:5px; overflow:hidden; border:1px solid #9581d5 }
+.strip canvas { display:block; width:100%; height:100% }
+.cue-track { margin-top:5px; height:28px; position:relative; border-radius:5px; overflow:hidden; background:#24242b }
+.cue-track button { position:absolute; height:100%; background:#3b315b; color:#dfd6ff; border-right:2px solid #19191f; border-radius:4px; font-size:11px;
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis; padding:0 7px; text-align:left }
+.cue-track .current { background:#6a51aa; color:#fff }
+.scrub, .handle { position:absolute; width:100%; margin:0; left:0; appearance:none; background:transparent; cursor:ew-resize }
+.scrub { top:0; height:70px; opacity:0 }
+.track-body:focus-within { outline:1px solid #8171af; outline-offset:4px }
+.handle { pointer-events:none; height:50px; top:20px }
+.handle::-webkit-slider-thumb { appearance:none; width:12px; height:50px; background:linear-gradient(#493770,#493770) center/2px 14px no-repeat,#beaaff;
+  border-radius:4px; pointer-events:auto; cursor:ew-resize }
+.handle::-moz-range-thumb { width:12px; height:50px; background:#beaaff; border:0; border-radius:4px; pointer-events:auto; cursor:ew-resize }
+.shade { position:absolute; top:19px; bottom:0; pointer-events:none; background:#101016bb }
+.shade.left { left:0 } .shade.right { right:0 }
+.needle { pointer-events:none; position:absolute; width:2px; top:12px; bottom:-4px; background:#ffb277; z-index:1 }
+.needle:before { content:""; position:absolute; top:-2px; left:-4px; width:10px; height:10px; border-radius:2px; background:#ffb277; clip-path:polygon(0 0,100% 0,100% 60%,50% 100%,0 60%) }
+
+/* Inspector and output */
+.inspector { grid-area:tools; background:var(--panel); border-left:1px solid var(--line) }
+.tool-tabs { padding:0 15px; gap:4px; justify-content:space-between; border-bottom:1px solid var(--line) }
+.tool-tabs button { justify-content:center; padding:17px 4px 14px; font-size:13px; gap:6px; color:var(--muted); border-bottom:2px solid transparent }
+.tool-tabs button[aria-pressed=true] { color:var(--accent); border-color:var(--accent) }
+.tools { padding:20px 16px; overflow:auto; min-height:0; flex:1 }
+.tools p { font-size:13px; margin:12px 0 18px; color:var(--muted) }
+.tools label { display:block; margin-block:20px; color:#e2e1ec; font-size:13px }
+.tools label b { float:right; font-weight:500; color:var(--accent) }
+.tools label input[type=range] { display:block; width:100%; accent-color:var(--accent); margin-top:10px }
+.cue { border:1px solid var(--line); border-radius:9px; background:#222229; margin-bottom:10px; padding:8px 12px 10px }
+.cue.selected { background:#2a253d; border-color:#8569d2 }
+.cue-head { color:#a4a3b7; gap:4px; margin-bottom:5px }
+.cue .jump { font-size:11px; border-radius:4px; padding:4px 1px }
+.selected .jump { color:#c2aeff }
+.remove { margin-left:auto; width:26px; height:26px; color:#aaa9ba }
+.remove svg { height:14px; width:14px }
+.cue textarea { width:100%; min-height:24px; resize:vertical; background:transparent; color:#f4f4fa; font-size:14px; line-height:1.5; display:block }
+.cue summary { color:#adacbc; font-size:11px; padding-block:6px 0 }
+.seconds { width:82px; background:#17171d; padding:8px; border-radius:5px; border:1px solid #45454f; margin-top:8px }
+.field-row { justify-content:space-between; margin-bottom:16px }
+.field-row label { margin:0 }
+.field-row .seconds { display:block; width:90px }
+.field-row .cf-btn { align-self:flex-end }
+.add-line { width:100%; border-style:dashed; background:none }
+.swatches { display:flex; gap:5px }
+.swatches button { text-transform:capitalize; font-size:12px; display:flex; flex:1; gap:6px; align-items:center; justify-content:center; padding:10px 0; border:1px solid var(--line); border-radius:7px }
+.swatches button[aria-pressed=true] { background:var(--tint); border-color:var(--accent) }
+.swatches i { width:13px; height:13px; border-radius:50% }
+.studio-message, .job-status, .editor-error { background:#272437; padding:8px 18px; font-size:13px; justify-content:space-between; overflow-wrap:anywhere }
+.job-status button, .editor-error button { margin-left:auto; color:var(--accent); text-decoration:underline; flex:none }
+.editor-error { color:#ffc0af; background:#3c2623 }
+.wait { display:flex; flex:1; justify-content:center; color:#c8c6da }
+.studio-body + .wait { position:absolute; inset:0; background:#111119cd; z-index:4 }
+.studio-dialog { margin:auto; border:0; padding:24px; width:min(440px,94vw); max-height:90dvh; color:#212127; background:#fff; border-radius:16px; box-shadow:0 24px 110px #0006 }
+.studio-dialog.wide { width:min(740px,94vw) }
+.studio-dialog::backdrop { background:#06060abb; backdrop-filter:blur(4px) }
+.dialog-title { justify-content:space-between; margin-bottom:18px; font-weight:650; font-size:19px; letter-spacing:-.03em }
+.dialog-title button { color:#45454f; background:#f1f1f5 }
+.export-body { display:grid; gap:10px; overflow-wrap:anywhere }
+.export-body p { font-size:13px; color:#595963 }
+.export-body p.editor-error { color:#8d271e; background:#fff0ea; border-radius:8px }
+.export-body h3 { font-weight:550 }
+.export-body video { height:min(36dvh,360px); width:100%; border-radius:10px; background:#131318 }
+.export-body .cf-btn { min-height:42px }
+.cf-app ::-webkit-scrollbar { width:6px; height:6px }
+.cf-app ::-webkit-scrollbar-thumb { background:#474753; border-radius:20px }
+
+@media (max-width:1080px) {
+  .desk { grid-template-columns:208px minmax(0,1fr) }
+  .studio-body { grid-template-columns:minmax(0,1fr) 270px }
+  .tool-tabs { padding-inline:10px }
+  .tool-tabs button { padding-inline:2px }
+  .library-head { padding-inline:12px }
+  .transport { padding-inline:12px }
+  .transport small { display:none }
+  .ruler span:nth-child(even) { display:none }
+  .clip-option { gap:8px; padding:8px }
+}
+@media (max-width:920px) {
+  .cf-app { height:auto; min-height:100dvh }
+  .desk { display:block }
+  .library { border:0; border-bottom:1px solid var(--line); background:#15151b }
+  .library-head { align-items:center; grid-template-columns:auto minmax(120px,1fr) 1fr; padding:12px 16px 6px }
+  .library h2 { margin:0; font-size:14px }
+  .clip-list { display:flex; flex:none; align-items:center; gap:6px; padding:6px 16px 10px }
+  .clip-option { flex:none; width:192px; margin:0; height:60px }
+  .clip-info { gap:2px }
+  .clip-info strong { display:block; white-space:nowrap; text-overflow:ellipsis }
+  .clip-option .thumb { width:24px }
+  .clip-info small:nth-of-type(2), .library-foot p, .library-foot span { display:none }
+  .library-foot { padding:0; border:0 }
+  .library-foot button { margin:0 16px 10px }
+  .studio-body { grid-template-rows:clamp(380px,54dvh,640px) auto }
+  .stage { padding:12px }
+  .wait { min-height:180px }
+}
+@media (max-width:720px) {
+  .cf-top { padding:0 12px; min-height:56px }
+  .wordmark { gap:6px }
+  .wordmark img { width:28px; height:28px }
+  .wordmark h1 { font-size:17px }
+  .wordmark span, .top-actions span, .top-actions b, .library-head h2 { display:none }
+  .top-actions { gap:2px }
+  .top-actions button { padding:0 7px; font-size:12px; gap:4px; min-height:34px }
+  .top-actions .new { margin:0 }
+  .library-head { grid-template-columns:minmax(0,1fr) minmax(0,1fr); padding:8px 12px 4px; gap:8px }
+  .library-head .find, .library-head select { height:32px; font-size:12px }
+  .clip-list { padding:4px 12px 8px }
+  .clip-option { height:50px; padding:5px 9px; width:174px }
+  .clip-option .thumb { width:21px }
+  .clip-info strong { font-size:12px }
+  .clip-info small { font-size:11px }
+  .editor-bar { padding:10px 12px; gap:6px }
+  .clip-name h2 { font-size:14px }
+  .clip-name small { font-size:11px }
+  .history-buttons { gap:0 }
+  .history-buttons button { width:28px }
+  .cf-app .editor-bar .cf-btn.primary { font-size:12px; padding:0 9px; gap:4px; min-height:34px }
+  .studio-body { display:flex; flex-direction:column }
+  .stage { flex:none; height:clamp(270px,41dvh,510px) }
+  .transport { padding:6px 12px }
+  .transport span { font-size:11px }
+  .timeline { padding:12px 16px 14px 12px; border-bottom:1px solid var(--line) }
+  .timeline .line-head { margin-bottom:8px; font-size:13px }
+  .tracks { gap:10px }
+  .handle::-webkit-slider-thumb { width:16px }
+  .inspector { border:0 }
+  .tool-tabs { padding:0 16px; justify-content:space-around }
+  .tools { padding:16px }
+  .studio-dialog { padding:16px }
+  .cue textarea, .seconds { font-size:16px }
+}

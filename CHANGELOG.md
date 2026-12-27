@@ -4,6 +4,8 @@
 
 First public source release candidate for macOS and Linux.
 
+- Edit clips in the responsive studio with a searchable library, filmstrip, trim controls, timed captions and undo.
+- Export a separate MP4 and review it before downloading, branding or scheduling. A local sample needs no account.
 - Start the API and editor together with `python3 start.py`. Existing configuration is preserved.
 - Try [two vertical exports](docs/demo.md) with generated footage and timed captions, without connecting an account.
 - Generate clips from spoken video with Groq transcription and ranking. Choose face tracking, center crop or the full picture.

@@ -12,9 +12,19 @@ Review, caption and export vertical clips in a local React editor. A FastAPI bac
 
 **Center crop** fills the screen on the left. **Full picture** keeps the landscape visible on the right. Both previews come from the same original animation with prepared caption timings. [View still frames or render the MP4s offline](docs/demo.md).
 
+## Try the studio
+
+Open **Solar eclipse** in the clip library to practice without a key. ClipForge generates this silent sample locally on first use.
+
+1. Drag across the filmstrip to seek. Drag the violet handles to trim, or enter start and end times under **Trim**.
+2. Select a caption timestamp to jump there. Change its text or timing, split it at the playhead, or add a new line in a gap. **Style** controls size, color and position. Undo and redo keep up to 50 changes.
+3. Choose **Export → Render and save copy**. Review the saved 1080 × 1920 MP4 before downloading, branding or scheduling it. Reopen saved edits from **All projects**.
+
+Edits stay in memory until exported. For generated clips with burned subtitles, choose **Edit captions** to rebuild the preview from the original source. Keep the source and the hidden `.editor/` files with the job. Removing these files can prevent later caption replacement. Branded or imported videos can have text permanently embedded in the image. A new caption track goes over that image.
+
 ## From a video to a Short
 
-1. Paste a supported URL for a video you have permission to process. ClipForge downloads the source with yt-dlp, transcribes the audio and ranks candidate moments. Selection requires speech.
+1. Choose **New project** and paste a supported URL for a video you have permission to process. ClipForge downloads the source with yt-dlp, transcribes the audio and ranks candidate moments. Selection requires speech.
 2. Choose the framing before generating clips. Enable captions for spoken material or leave them off when subtitles are already part of the picture.
 3. Review the cuts in the editor. Download a 1080 × 1920 MP4 or render a separate copy with a logo, handle or cinema frame.
 4. Optionally connect a YouTube channel, draft metadata and review the destination, file and visibility. Publishing requires a separate action.
