@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cleanVideo, prepareTrack, readTrack, saveEdit, scanPauses } from '@/api';
+import { cleanVideo, importMedia, prepareTrack, readTrack, saveEdit, scanPauses } from '@/api';
 import type { Clip } from '@/types';
-import { initialEdit, sampleClip, sampleTrack, validation, type Edit, type Track } from '@/studio';
+import { addLayer, initialEdit, type MediaAsset, sampleClip, sampleTrack, validation, type Edit, type Track } from '@/studio';
 import { useLatestRequest } from './useLatestRequest';
 
 // Mounted with a clip-specific key so requests and undo history cannot cross selections.
@@ -66,6 +66,27 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
     setError('');
   }
 
+  async function insertMedia(file: File, kind: MediaAsset['kind'], at: number) {
+    if (!edit || lock.current) return;
+    lock.current = true;
+    const current = begin();
+    setBusy(kind === 'video' ? 'Preparing B-roll…' : 'Preparing music…');
+    setError('');
+    try {
+      if (edit.layers.length >= 8) throw Error('Use up to eight track items.');
+      const asset = await importMedia(file, kind);
+      if (!current()) return;
+      const layer = addLayer(edit, asset, file.name, at);
+      record({ layers: [...edit.layers, layer] });
+      return layer.id;
+    } catch (exc) {
+      if (current()) setError(exc instanceof Error ? exc.message : 'Could not import media');
+    } finally {
+      lock.current = false;
+      if (current()) setBusy('');
+    }
+  }
+
   const issue = track && edit ? validation(edit, track.duration) : '';
   async function run(action: 'prepare' | 'save' | 'scan') {
     if (lock.current || !edit || issue) return;
@@ -87,7 +108,7 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
         if (!current()) return;
         if (row.revision !== edit.revision) throw Error("The video changed. Reopen it before editing.");
         setTrack(row);
-        setEdit({ ...initialEdit(row), cuts: edit.cuts, start: edit.start, end: edit.end });
+        setEdit({ ...initialEdit(row), layers: edit.layers, mix: edit.mix, cuts: edit.cuts, start: edit.start, end: edit.end });
         setHistory([]);
         setFuture([]);
         setResult(null);
@@ -105,7 +126,7 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
     }
   }
 
-  return { track, edit, change, dirty, undo, canUndo: !!history.length, canRedo: !!future.length,
+  return { track, edit, change, insertMedia, dirty, undo, canUndo: !!history.length, canRedo: !!future.length,
     result, busy, run, issue, error, notice, retry: () => setRetry((n) => n + 1),
     source: track?.clean ? cleanVideo(clip, track.revision) : clip.file_url };
 }

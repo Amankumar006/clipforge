@@ -4,6 +4,7 @@
 
 First public source release candidate for macOS and Linux.
 
+- Arrange B-roll and music on separate tracks, mix audio and save reusable caption and audio presets locally.
 - Follow the active speaker in wide interviews with local face and mouth tracking.
 - Preview and restore automatic pause cuts. Add fade or pop animations to editable captions.
 - Import local MP4 and MOV files, transcribe on CPU with optional Whisper and inspect the score for each detected highlight.

@@ -1,4 +1,4 @@
-import type { Edit, Track } from './studio';
+import type { Edit, MediaAsset, Track } from './studio';
 import type {
   BrandingConfig,
   Clip,
@@ -306,8 +306,24 @@ export const prepareTrack = (clip: Clip) =>
 export const cleanVideo = (clip: Clip, revision: string) =>
   API_BASE + studioPath(clip) + '/preview?revision=' + encodeURIComponent(revision);
 
-export const saveEdit = (clip: Clip, body: Edit) =>
-  request<Clip>(studioPath(clip) + '/export', 'Could not export this cut', { method: 'POST', body });
+export const saveEdit = (clip: Clip, body: Edit) => {
+  const layers = body.layers.map(({ id, kind, start, end, offset, layout }) =>
+    ({ id, kind, start, end, offset, layout }));
+  return request<Clip>(studioPath(clip) + '/export', 'Could not export this cut',
+    { method: 'POST', body: { ...body, layers } });
+};
+
+export const mediaUrl = ({ id, kind }: MediaAsset) => API_BASE + '/studio/media/' + kind + '/' + id;
+
+export async function importMedia(file: File, kind: MediaAsset['kind']): Promise<MediaAsset> {
+  if (!loopbackApi()) throw Error('Import tracks using a loopback API address.');
+  if (!file.size || file.size > 256 * 1024 ** 2) throw Error('Choose a file up to 256 MiB.');
+  const response = await fetch(API_BASE + '/studio/media/' + kind, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file, redirect: 'error',
+  });
+  if (!response.ok) throw Error(await readErrorMessage(response, 'Could not import this file'));
+  return response.json();
+}
 
 export const scanPauses = (clip: Clip) =>
   request<Pick<Edit, 'revision' | 'cuts'>>(studioPath(clip) + '/pauses', 'Could not check pauses', { method: 'POST' });

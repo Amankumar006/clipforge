@@ -1,14 +1,18 @@
 """Serve only completed clip selections and their private clean previews."""
 
 import subprocess
+import tempfile
 from contextlib import contextmanager
+from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.config import Settings
 from app.models import StudioEdit
-from app.services import studio
+from app.services import studio, tracks
 from app.utils.ffmpeg import CommandError
 
 
@@ -24,6 +28,30 @@ def studio_errors():
 
 def router(settings: Settings) -> APIRouter:
     routes = APIRouter(prefix="/studio")
+
+    @routes.post("/media/{kind}")
+    async def import_media(kind: Literal["music", "video"], request: Request):
+        if request.headers.get("content-type") != "application/octet-stream":
+            raise HTTPException(415, "Send raw media bytes.")
+        with studio_errors(), tempfile.TemporaryDirectory(dir=tracks.media_dir(settings)) as temp:
+            source = Path(temp) / "input"
+            size = 0
+            with source.open("xb") as out:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > tracks.MAX_ASSET_BYTES:
+                        raise HTTPException(413, "Choose a file up to 256 MiB.")
+                    if part:
+                        await run_in_threadpool(out.write, part)
+            if not size:
+                raise ValueError("The selected file is empty.")
+            return await run_in_threadpool(tracks.prepare_media, settings, source, kind)
+
+    @routes.get("/media/{kind}/{key}")
+    def media(kind: Literal["music", "video"], key: str):
+        with studio_errors():
+            return FileResponse(tracks.media_path(settings, kind, key),
+                                media_type="audio/mp4" if kind == "music" else "video/mp4")
 
     @routes.get("/sample/video.mp4")
     def sample():

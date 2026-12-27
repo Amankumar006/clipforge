@@ -24,6 +24,16 @@ For clips with speech, choose **Trim → Find and remove pauses**. The orange ba
 
 Edits stay in memory until exported. For generated clips with burned subtitles, choose **Edit captions** to rebuild the preview from the original source. Keep the source and the hidden `.editor/` files with the job. Removing these files can prevent later caption replacement. Branded or imported videos can have text permanently embedded in the image. A new caption track goes over that image.
 
+## Add B-roll and background music
+
+1. Move the playhead to the insertion point and open **Tracks**. For a generated clip with captions, choose **Edit captions** before adding B-roll.
+2. Choose **Add B-roll** for a muted MP4 or MOV, or **Add music** for a WAV, MP3 or M4A file you have permission to use. Imports stay on this computer. ClipForge caches the first two minutes of each file, up to 256 MiB per upload.
+3. Drag a track item or focus it and use the arrow keys for 0.1 second adjustments. **Start** and **End** position it on the original timeline. **File in** chooses where to start reading the imported file. Choose full frame or a top corner inset for B-roll.
+4. Mix original audio and music separately. The fade control affects both ends of each music item. Enter a preset name and choose **Save preset** to reuse the levels, fades and caption style across projects in this browser.
+5. Preview and choose **Export → Render and save copy**. You can keep adjusting the original timeline until you leave the clip. The saved MP4 combines the media tracks. Its generated captions remain editable when the clean copy is available.
+
+Each timeline accepts eight media items total. Items on different tracks can overlap. Removing pauses shortens the timeline and keeps inserted media playing continuously over the joins. [More about timing and local storage](setup.md#studio-media-tracks)
+
 ## Find highlights on your computer
 
 Run `python3 start.py --local` to install the optional CPU transcription engine, fetch any missing model weights and start the app. After installation you can restart with `python3 start.py`.

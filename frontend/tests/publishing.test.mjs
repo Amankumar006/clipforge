@@ -227,3 +227,39 @@ test('pause cuts are intersected with trim and retime the animation clock', () =
   edit.cuts = [{ start: 0, end: 5.9 }];
   assert.match(studio.validation(edit, 6), /half a second/);
 });
+
+test('place, trim and move B-roll independently from the music track', () => {
+  const edit = studio.initialEdit(studio.sampleTrack);
+  const asset = { id: 'v1', kind: 'video', duration: 5 };
+  const first = studio.addLayer(edit, asset, 'first', 0);
+  edit.layers.push(first);
+  const second = studio.addLayer(edit, { ...asset, id: 'v2' }, 'second', 1.5);
+  edit.layers.push(second);
+  assert.deepEqual([first.start, first.end, second.start, second.end], [0, 3, 3, 6]);
+  assert.throws(() => studio.addLayer(edit, asset, 'third', 1.5), /free space/);
+  const music = studio.addLayer(edit, { id: 'm', kind: 'music', duration: 60 }, 'audio', 0);
+  edit.layers.push(music);
+  assert.equal(studio.validation(edit, 6), '');
+  assert.equal(studio.moveLayer(edit, first, 2, 6).start, 0);
+  edit.start = 1;
+  edit.cuts = [{ start: 2, end: 2.5 }];
+  assert.deepEqual(studio.layerWindow(edit, first), { start: 0, end: 1.5, offset: 1 });
+  assert.deepEqual(studio.layerWindow(edit, second), { start: 1.5, end: 4.5, offset: 0 });
+  assert.deepEqual(studio.layerWindow(edit, music), { start: 0, end: 4.5, offset: 1 });
+  edit.layers[1] = { ...second, start: 2.9 };
+  assert.match(studio.validation(edit, 6), /Separate/);
+});
+
+test('mix fades are symmetric and presets exclude file references, captions and cut times', () => {
+  const { preset } = load('hooks/usePresets.ts', { '@/studio': studio, react: {} });
+  const edit = studio.initialEdit(studio.sampleTrack);
+  edit.layers.push({ name: 'private.mp4', id: 'private' });
+  edit.mix = { source: 85, music: 50, fade: 1 };
+  assert.equal(studio.layerVolume(edit.mix, 0, 2), 0);
+  assert.equal(studio.layerVolume(edit.mix, 0.5, 2), 0.25);
+  assert.equal(studio.layerVolume(edit.mix, 1, 2), 0.5);
+  assert.equal(studio.layerVolume(edit.mix, 1.5, 2), 0.25);
+  assert.deepEqual(preset('  Travel  ', edit), {
+    name: 'Travel', mix: edit.mix, style: { ...edit.style, motion: 'still' },
+  });
+});

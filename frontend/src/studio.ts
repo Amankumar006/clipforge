@@ -14,7 +14,13 @@ export type Track = {
   cues: Cue[];
   style: Style;
 };
-export type Edit = Pick<Track, 'style' | 'clean' | 'revision' | 'cues'> & { start: number; end: number; cuts: PauseCut[] };
+export type MediaAsset = { id: string; kind: 'video' | 'music'; duration: number };
+export type Layer = MediaAsset & {
+  name: string; start: number; end: number; offset: number; layout: 'cover' | 'left' | 'right';
+};
+export type Mix = { source: number; music: number; fade: number };
+export const defaultMix: Mix = { source: 100, music: 20, fade: 0.5 };
+export type Edit = Pick<Track, 'style' | 'clean' | 'revision' | 'cues'> & { start: number; end: number; cuts: PauseCut[]; layers: Layer[]; mix: Mix };
 
 export const sampleClip: Clip = {
   title: 'Solar eclipse', start: 0, end: 6, filename: 'eclipse.mp4', job_id: 'sample',
@@ -39,13 +45,20 @@ export function clock(seconds: number, precise = false) {
 
 export function initialEdit(track: Track): Edit {
   const { revision, style, clean, duration, needs_preview, cues } = track;
-  return { revision, style, clean, cuts: [], start: 0, end: roundTime(duration), cues: needs_preview ? [] : cues };
+  return { revision, style, clean, cuts: [], layers: [], mix: defaultMix, start: 0, end: roundTime(duration), cues: needs_preview ? [] : cues };
 }
 
 export function validation(edit: Edit, duration: number) {
   if (edit.start < 0 || edit.end > duration + 0.001 || edit.end - edit.start < 0.5 || edit.end - edit.start > 120)
     return 'Choose a trim range of 0.5 to 120 seconds.';
   if (exportLength(edit) < 0.5) return 'Keep at least half a second after removing pauses.';
+  for (const layer of edit.layers) {
+    if (layer.start < 0 || layer.end > duration + 0.005 || roundTime(layer.end - layer.start) < 0.2 ||
+        layer.offset < 0 || roundTime(layer.offset + layer.end - layer.start) > layer.duration + 0.005)
+      return 'Check timing for ' + layer.name + '. Keep at least 0.2 seconds within the file and clip.';
+    if (edit.layers.some(other => other !== layer && other.kind === layer.kind &&
+      other.start < layer.end && layer.start < other.end)) return 'Separate items on the same track.';
+  }
   let previous = 0;
   for (const [i, cue] of edit.cues.entries()) {
     if (!cue.text.trim()) return `Caption ${i + 1} needs text.`;
@@ -101,4 +114,39 @@ export function captionMotion(edit: Edit, cue: Cue, at: number) {
     return { transform: 'scale(' + scale + ')', transformOrigin: 'center bottom' };
   }
   return {};
+}
+
+export function layerWindow(edit: Edit, layer: Layer) {
+  const start = outputTime(edit, layer.start);
+  const end = outputTime(edit, layer.end);
+  const offset = layer.offset + Math.max(0, edit.start - layer.start);
+  return { start, end, offset };
+}
+
+export function layerVolume(mix: Mix, elapsed: number, length: number) {
+  const fade = Math.min(length / 2, mix.fade);
+  return mix.music / 100 * (fade <= 0 ? 1 : clamp(Math.min(elapsed, length - elapsed) / fade, 0, 1));
+}
+
+export function addLayer(edit: Edit, asset: MediaAsset, name: string, at: number): Layer {
+  const occupied = edit.layers.filter(row => row.kind === asset.kind).sort((a, b) => a.start - b.start);
+  let start = roundTime(clamp(at, edit.start, edit.end));
+  for (const row of occupied) {
+    if (row.start >= start + 0.2) break;
+    start = Math.max(start, row.end);
+  }
+  const next = occupied.find(row => row.start > start);
+  const end = roundTime(Math.min(next?.start ?? edit.end, edit.end, start + asset.duration,
+    asset.kind === 'video' ? start + 3 : edit.end));
+  if (roundTime(end - start) < 0.2) throw Error('Move the playhead to a free space on this track.');
+  return { ...asset, name, start, end, offset: 0, layout: 'cover' };
+}
+
+export function moveLayer(edit: Edit, row: Layer, target: number, duration: number) {
+  const length = row.end - row.start;
+  const neighbors = edit.layers.filter(other => other.id !== row.id && other.kind === row.kind);
+  const left = Math.max(0, ...neighbors.filter(r => r.end <= row.start).map(r => r.end));
+  const right = Math.min(duration, ...neighbors.filter(r => r.start >= row.end).map(r => r.start));
+  const start = roundTime(clamp(target, left, right - length));
+  return { ...row, start, end: roundTime(start + length) };
 }

@@ -397,9 +397,11 @@ Each profile entry lets you customize:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `POST` | `/studio/media/{kind}` | Import raw video or music bytes as `application/octet-stream` and receive a local media ID, kind and duration |
+| `GET` | `/studio/media/{kind}/{key}` | Preview a prepared Studio track by media ID |
 | `GET` | `/studio/{job}/{filename}` | Read clip revision, duration, caption cues and style |
 | `POST` | `/studio/{job}/{filename}/pauses` | Scan audio and return the clip revision and proposed `cuts` in source seconds |
-| `POST` | `/studio/{job}/{filename}/export` | Render a copy using the revision, trim range, cues and optional cuts, style and clean track |
+| `POST` | `/studio/{job}/{filename}/export` | Render a copy using the revision, trim range, cues and optional cuts, style, clean track, layers and mix |
 | `GET` | `/jobs/defaults/config` | Server caption and framing defaults |
 | `GET` | `/jobs` | Recent clip jobs, including active and interrupted jobs |
 | `GET` | `/processing` | Check local model and Groq key availability without exposing credentials |
@@ -438,6 +440,25 @@ Selection targets 20–60 seconds. Sentence alignment may produce clips of 5–9
 Use one backend process. Clip and branding histories retain active jobs and the last 100 terminal records per queue. Restart marks interrupted work as failed. Check **Recent activity** after reloading. Reconnect after a polling outage to refresh progress without starting a new job.
 
 If the server cannot confirm the final upload, check the channel in YouTube Studio before starting another upload. Retrying that entry is disabled to prevent duplicates. Failed local reservations count toward spacing limits. Schedule guidance flags partial remote history when the channel has more than 25 uploads.
+
+### Studio media tracks
+
+Use **Tracks** to layer muted video and background audio over the current clip. The default mix keeps the original at 100%, starts music at 20% and fades each music item in and out over 0.5 seconds. The player's mute button affects preview only. Adjust the mix to mute audio in the exported copy.
+
+ClipForge inserts media at the playhead or the next available gap. Initial B-roll lasts up to three seconds. Music fills the available space up to its file duration. Drag to move items or enter exact times in seconds. A full-frame insert fills the portrait crop. Each square inset covers 40% of the frame width. Captions render above the video layers. Review quiet speech and music balance in the rendered copy.
+
+The browser imports only through a loopback API. Keep the servers on localhost. Each upload can be up to 256 MiB. The server saves up to 120 seconds of normalized media under `cache/.studio/media/`. Video uses H.264 and audio uses AAC. Removing a timeline item leaves the cached copy available for undo. To reclaim space, close the editor and remove unused cached media. Existing MP4 exports are independent of that cache.
+
+The export endpoint accepts up to eight `layers`. Each item specifies its media `id`, `kind` (`video` or `music`), source timeline `start` and `end`, optional file `offset` and video `layout` (`cover`, `left` or `right`). Each item needs at least 0.2 seconds and must fit its file. Avoid overlaps within one track. The `mix` object accepts `source` and `music` from 0 to 100, and `fade` from 0 to 5 seconds. For example, add these fields to a Studio edit after replacing the ID with one returned by the music import.
+
+```json
+{
+  "layers": [{"id": "<media-id>", "kind": "music", "start": 0, "end": 3, "offset": 0}],
+  "mix": {"source": 100, "music": 18, "fade": 0.6}
+}
+```
+
+Trimming the beginning of a layer advances its file offset. During playback the media clock skips removed pauses, so music stays continuous. The saved MP4 contains the finished mix and overlay. To change track placement, stay on the original edit before navigating away. Browser presets store caption styling, volume and fade settings only. Clearing site data removes them.
 
 ### Speaker tracking, pauses and caption animation
 

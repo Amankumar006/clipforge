@@ -508,7 +508,24 @@ class CaptionStyle(BaseModel):
     color: Literal["white", "gold", "mint"] = "white"
 
 
+class MediaLayer(BaseModel):
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    kind: Literal["video", "music"]
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+    offset: float = Field(default=0, ge=0, le=120, allow_inf_nan=False)
+    layout: Literal["cover", "left", "right"] = "cover"
+
+
+class AudioMix(BaseModel):
+    source: int = Field(default=100, ge=0, le=100)
+    music: int = Field(default=20, ge=0, le=100)
+    fade: float = Field(default=0.5, ge=0, le=5, allow_inf_nan=False)
+
+
 class StudioEdit(BaseModel):
+    layers: list[MediaLayer] = Field(default_factory=list, max_length=8)
+    mix: AudioMix = Field(default_factory=AudioMix)
     cuts: list[Pause] = Field(default_factory=list, max_length=180)
     revision: str = Field(min_length=1, max_length=64)
     start: float = Field(ge=0, allow_inf_nan=False)

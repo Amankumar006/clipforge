@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Check, Download, Loader2, Maximize, Pause, Play, Redo2, RotateCcw,
   SkipBack, SkipForward, Stamp, Undo2, Volume2, VolumeX, Youtube } from 'lucide-react';
 import type { Clip, YouTubeUploadRecord } from '@/types';
@@ -6,6 +6,7 @@ import { captionMotion, clock, colors, exportLength, initialEdit, sampleClip, ty
 import { useStudio } from '@/hooks/useStudio';
 import { useTransport } from '@/hooks/useTransport';
 import { Timeline } from './Timeline';
+import { LayerPreview } from './LayerPreview';
 import { Inspector } from './Inspector';
 import { StudioDialog } from './StudioDialog';
 
@@ -15,11 +16,23 @@ interface Props {
   onSaved: () => void; onGuard: (blocked: boolean, dirty: boolean) => void;
 }
 
-function Workspace({ track, edit, source, change, prepare, scan, notice }: {
+function Workspace({ track, edit, source, change, prepare, scan, notice, insertMedia }: {
+  insertMedia: ReturnType<typeof useStudio>['insertMedia'];
   scan: () => void; notice: string;
   track: Track; edit: Edit; source: string; change: (patch: Partial<Edit>) => void; prepare: () => void;
 }) {
   const player = useTransport(edit.start, edit.end, source, edit.cuts);
+  const [tab, setTab] = useState('Captions');
+  const [selected, setSelected] = useState('');
+  const select = (id: string) => {
+    setTab('Tracks');
+    setSelected(id);
+    const layer = edit.layers.find(row => row.id === id);
+    if (layer) player.seek(layer.start);
+  };
+  useEffect(() => {
+    if (player.video.current) player.video.current.volume = edit.mix.source / 100;
+  }, [edit.mix.source, player.video, source]);
   const frame = useRef<HTMLDivElement>(null);
   const cue = edit.cues.find((row) => player.time >= row.start && player.time < row.end);
   return <>
@@ -27,6 +40,8 @@ function Workspace({ track, edit, source, change, prepare, scan, notice }: {
       <div className="stage">
         <div className="screen" ref={frame}>
           <video {...player.props} onClick={player.toggle} aria-label="Clip preview" />
+          {edit.layers.map(layer => <LayerPreview key={layer.id} layer={layer} edit={edit} time={player.time}
+            playing={player.playing} muted={player.muted} />)}
           {!player.ready && !player.failed && <span className="opening"><Loader2 className="animate-spin" /> Preparing preview…</span>}
           {player.ready && cue && <div className="subtitle" style={{
             ...captionMotion(edit, cue, player.time),
@@ -52,9 +67,13 @@ function Workspace({ track, edit, source, change, prepare, scan, notice }: {
         </div>
       </div>
     </div>
-    <Timeline edit={edit} duration={track.duration} src={source}
+    <Timeline edit={edit} selected={selected} select={select} duration={track.duration} src={source}
       time={player.time} seek={player.seek} change={change} />
-    <Inspector track={track} edit={edit} change={change} time={player.time} seek={player.seek} prepare={prepare}
+    <Inspector tab={tab} setTab={setTab} media={{ selected, select, insert: async (file, kind) => {
+      player.video.current?.pause();
+      const id = await insertMedia(file, kind, player.time);
+      if (id) setSelected(id);
+    } }} track={track} edit={edit} change={change} time={player.time} seek={player.seek} prepare={prepare}
       scan={() => { player.video.current?.pause(); scan(); }} notice={notice} />
   </>;
 }
@@ -86,7 +105,7 @@ export function ClipStudio({ clip, onGuard, onSaved, onBrand, onSchedule, upload
     {(issue || error) && !show && <div className="editor-error" role="alert">{issue || error}
       {!track && <button onClick={studio.retry}>Retry</button>}</div>}
     {track && edit ? <fieldset className="studio-body" disabled={!!busy}>
-      <Workspace track={track} edit={edit} source={studio.source} change={studio.change}
+      <Workspace insertMedia={studio.insertMedia} track={track} edit={edit} source={studio.source} change={studio.change}
         prepare={() => void studio.run('prepare')} scan={() => void studio.run('scan')} notice={studio.notice} />
     </fieldset> : !error && <div className="wait"><Loader2 className="animate-spin" /> Opening clip…</div>}
     {busy && !show && <div className="wait" role="status"><Loader2 className="animate-spin" /> {busy}</div>}
@@ -111,7 +130,7 @@ export function ClipStudio({ clip, onGuard, onSaved, onBrand, onSchedule, upload
             <Youtube />{posting ? 'Upload in progress' : 'Schedule on YouTube'}</button>
           {result && <p>Saved in the local library. The source is unchanged.</p>}
         </> : <>
-          <p>Render the selected range and its visible captions. You can review, download, brand or schedule the saved copy next.</p>
+          <p>Render the selected range, visible captions, B-roll and audio mix. You can review, download, brand or schedule the saved copy next.</p>
           <button className="cf-btn primary" disabled={!!busy || !!issue || !edit} onClick={() => void studio.run('save')}>
             {busy ? <Loader2 className="animate-spin" /> : <Download />}{busy || 'Render and save copy'}</button>
         </>}

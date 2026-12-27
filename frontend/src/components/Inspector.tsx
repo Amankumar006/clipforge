@@ -1,28 +1,16 @@
-import { useState } from 'react';
-import { Captions, Palette, Plus, Scissors, Trash2 } from 'lucide-react';
+import { MediaTools, type MediaControls } from './MediaTools';
+import { Seconds } from './Seconds';
+import { Captions, Layers, Palette, Plus, Scissors, Trash2 } from 'lucide-react';
 import { clock, colors, exportLength, insertCue, motions, roundTime, type Cue, type Edit, type Track } from '@/studio';
 
 type Props = {
+  tab: string; setTab: (tab: string) => void; media: MediaControls;
   scan: () => void; notice: string;
   track: Track; edit: Edit; change: (patch: Partial<Edit>) => void;
   time: number; seek: (t: number) => void; prepare: () => void;
 };
 
-function Seconds({ name, value, max, update }: {
-  name: string; value: number; max: number; update: (v: number) => void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return <input type="number" className="seconds" aria-label={name} min="0" max={max} step="0.01"
-    value={draft ?? value} onChange={(e) => setDraft(e.target.value)}
-    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-    onBlur={() => {
-      if (draft && Number.isFinite(+draft)) update(roundTime(Math.max(0, Math.min(max, +draft))));
-      setDraft(null);
-    }} />;
-}
-
-export function Inspector({ track, edit, time, change, seek, prepare, scan, notice }: Props) {
-  const [tab, setTab] = useState('Captions');
+export function Inspector({ track, edit, time, change, seek, prepare, scan, notice, tab, setTab, media }: Props) {
   const { cues, style } = edit;
   const patch = (index: number, fields: Partial<Cue>) =>
     change({ cues: cues.map((cue, i) => i === index ? { ...cue, ...fields } : cue) });
@@ -32,11 +20,13 @@ export function Inspector({ track, edit, time, change, seek, prepare, scan, noti
   return <aside className="inspector">
     <div className="tool-tabs">{[
       { label: 'Captions', Icon: Captions }, { label: 'Style', Icon: Palette }, { label: 'Trim', Icon: Scissors },
+      { label: 'Tracks', Icon: Layers },
     ].map(({ label, Icon }) => <button key={label} aria-pressed={tab === label}
       onClick={() => setTab(label)}><Icon />{label}</button>)}</div>
 
     <div className="tools">
-      {tab === 'Trim' ? <>
+      {tab === 'Tracks' ? <MediaTools edit={edit} media={media} duration={track.duration} change={change}
+        needsPreview={track.needs_preview} prepare={prepare} /> : tab === 'Trim' ? <>
         <h3>Trim clip</h3>
         <p>Drag the violet handles on the timeline or set the cut points in seconds.</p>
         {(['start', 'end'] as const).map((key) =>

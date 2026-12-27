@@ -34,6 +34,7 @@ from app.services.pauses import (
     selected_cuts,
 )
 from app.services.render import render_clips
+from app.services.tracks import compose, placements
 from app.utils.cache import CacheStore
 from app.utils.ffmpeg import encode_video, probe_duration, resolve_ffmpeg
 from examples.demo import make_source
@@ -187,6 +188,7 @@ def export(settings: Settings, job: str, clip: ReadyClip, edit: StudioEdit) -> d
     original_length = duration(clip)
     rows = trimmed_cues(edit, original_length)
     cuts = selected_cuts(edit, original_length)
+    items = placements(settings, edit, original_length, cuts)
     video_filter, audio_filter = cut_filters(edit.start, cuts)
     source = layer(clip) if edit.clean else clip.path
     if not source.is_file() or (edit.clean and clip.meta.get("sample")):
@@ -216,16 +218,19 @@ def export(settings: Settings, job: str, clip: ReadyClip, edit: StudioEdit) -> d
             cmd = [binary, "-y", "-v", "error", "-ss", str(edit.start), "-i", str(source)]
             geometry = video_filter + ("scale=1080:1920:force_original_aspect_ratio=decrease,"
                         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1")
-            opts = ["-t", str(length), "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac"]
-            if audio_filter:
-                opts.extend(["-af", audio_filter, "-fps_mode:v", "cfr"])
             if rows:
-                # Preserve a private clean track in the same FFmpeg pass for later edits.
                 (staged.parent / "track.ass").write_text(subtitles(rows, edit.style, settings), encoding="utf-8")
-                cmd.extend([*opts, "-vf", geometry, "-c:v", "libx264", "-preset", "veryfast",
-                            "-pix_fmt", "yuv420p", "-crf", "18", "clean.mp4"])
-                geometry += ",ass=track.ass"
-            encode_video([*cmd, *opts, "-vf", geometry], staged, settings, cwd=staged.parent)
+            if items or edit.mix.source != 100:
+                compose(cmd, source, staged, settings, edit, items, length, geometry, audio_filter, bool(rows))
+            else:
+                opts = ["-t", str(length), "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac"]
+                if audio_filter:
+                    opts.extend(["-af", audio_filter, "-fps_mode:v", "cfr"])
+                if rows:
+                    cmd.extend([*opts, "-vf", geometry, "-c:v", "libx264", "-preset", "veryfast",
+                                "-pix_fmt", "yuv420p", "-crf", "18", "clean.mp4"])
+                    geometry += ",ass=track.ass"
+                encode_video([*cmd, *opts, "-vf", geometry], staged, settings, cwd=staged.parent)
             if identity(clip.path.stat()) != clip.identity:
                 raise ValueError("Video changed during export")
             if rows:
