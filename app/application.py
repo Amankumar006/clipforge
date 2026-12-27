@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app import __version__
 from app.config import Settings
 from app.jobs import JobQueue, JobStore
 from app.pipeline import run_pipeline
@@ -52,7 +53,7 @@ def create_app(settings: Settings) -> FastAPI:
             youtube.close()
             groq.close()
 
-    app = FastAPI(lifespan=lifespan)
+    app = FastAPI(title="ClipForge", version=__version__, lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),

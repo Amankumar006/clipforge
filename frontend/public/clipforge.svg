@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ClipForge">
+  <rect width="64" height="64" rx="16" fill="#17142d"/>
+  <path d="M48 14H23a10 10 0 0 0-10 10v16a10 10 0 0 0 10 10h15" fill="none" stroke="#ffab66" stroke-width="7" stroke-linecap="round"/>
+  <path d="M30 23v19l20-10z" fill="#fff6e6"/>
+</svg>

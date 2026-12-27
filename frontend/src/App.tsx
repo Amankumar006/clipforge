@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Clapperboard, FolderOpen, Loader2, X } from 'lucide-react';
+import { FolderOpen, Loader2, X } from 'lucide-react';
 import type {
   Clip,
   JobState,
@@ -169,7 +169,7 @@ function App() {
         <header className="mb-8 flex flex-col gap-5 border-b border-zinc-200 pb-6 md:flex-row md:items-start md:justify-between">
           <div>
             <div className="flex items-center gap-2">
-              <Clapperboard className="h-5 w-5 text-zinc-900" strokeWidth={1.75} />
+              <img src="/clipforge.svg" alt="" width="32" height="32" />
               <h1 className="text-xl font-semibold tracking-tight">ClipForge</h1>
             </div>
             <p className="mt-1.5 max-w-lg text-sm leading-relaxed text-zinc-500">

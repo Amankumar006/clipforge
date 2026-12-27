@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+  <title id="title">ClipForge</title>
+  <desc id="desc">A wide sunset framed as a vertical video. Turn spoken video into vertical clips.</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#1a1635"/><stop offset=".5" stop-color="#954c83"/><stop offset=".8" stop-color="#ff9660"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="#121127"/><stop offset=".42" stop-color="#121127"/><stop offset=".78" stop-color="#121127" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="ticks" width="22" height="9" patternUnits="userSpaceOnUse">
+      <path d="M1 0v7" stroke="#aba5cc" opacity=".6" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1200v320H0z"/>
+  <circle cx="968" cy="143" r="59" fill="#ffe4a5"/>
+  <circle cx="933" cy="138" r="56" fill="#301c4b"/>
+  <path fill="#713d77" d="m580 240 92-63 92 22 38-18 43 11 69 28 72-20 90-39 55 24 69-38v173H580z"/>
+  <path fill="#392857" d="m580 250 170-57 51 18 46-8 103 34 51-15 97-29 34 7 68-35v155H580z"/>
+  <path fill="#17142d" d="m580 255 170-35 31 12 56-5 105 22 127-17 131-35v123H580z"/>
+  <path fill="url(#fade)" d="M0 0h1200v320H0z"/>
+  <path fill="url(#ticks)" d="M680 288h520v9H680z"/>
+  <g fill="none" stroke="#fff6e6" stroke-width="3" stroke-linecap="round">
+    <path d="M903 69V34h35m60 0h35v35m0 159v35h-35m-60 0h-35v-35"/>
+    <path d="M968 279v26" stroke="#ffab66" stroke-width="5"/>
+  </g>
+  <g transform="translate(72 81) scale(1.62)">
+    <rect width="64" height="64" rx="16" fill="#211d3e"/>
+    <path d="M48 14H23a10 10 0 0 0-10 10v16a10 10 0 0 0 10 10h15" fill="none" stroke="#ffab66" stroke-width="7" stroke-linecap="round"/>
+    <path d="M30 23v19l20-10z" fill="#fff6e6"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <text x="202" y="164" fill="#fff6e6" font-size="94" font-weight="bold" letter-spacing="-4">ClipForge</text>
+    <text x="77" y="239" fill="#d9d6ea" font-size="34">Turn spoken video into vertical clips.</text>
+  </g>
+</svg>

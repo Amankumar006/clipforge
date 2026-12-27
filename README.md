@@ -1,8 +1,16 @@
+![ClipForge — turn spoken video into vertical clips](docs/banner.svg)
+
 # ClipForge
 
-Turn a spoken video into vertical clips you can review, caption and export. ClipForge runs a FastAPI backend and a React editor on your computer. It uses Groq for transcription, clip selection and optional publishing drafts.
+Review, caption and export vertical clips in a local React editor. A FastAPI backend processes video on your computer and sends audio and text to Groq for transcription, clip selection and optional publishing drafts.
 
-[Setup guide](setup.md) · [API reference](setup.md#api-endpoints) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Quick start](#run-locally) · [Offline demo](docs/demo.md) · [Setup](setup.md) · [API](setup.md#api-endpoints) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+
+## See the two framing modes
+
+![Two synchronized six-second renders showing a solar eclipse with captions. Center crop is on the left and full picture is on the right.](docs/render.webp)
+
+**Center crop** fills the screen on the left. **Full picture** keeps the landscape visible on the right. Both previews come from the same original animation with prepared caption timings. [View still frames or render the MP4s offline](docs/demo.md).
 
 ## From a video to a Short
 
@@ -24,28 +32,19 @@ Use Python 3.12, Node.js 22.12 or newer, npm, FFmpeg with libass and libx264, an
 ```sh
 git clone https://github.com/Amankumar006/clipforge.git
 cd clipforge
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-npm --prefix frontend ci
-cp -n .env.example .env
+python3 start.py
 ```
 
-Set `GROQ_API_KEY` in `.env` to your [Groq API key](https://console.groq.com/). You can start the editor and run the tests without a key. Generating clips requires a key. YouTube credentials are optional.
+The launcher creates a virtual environment, installs dependencies and starts both servers. It creates `.env` only if missing. Open [the editor](http://127.0.0.1:5173) or [the local API docs](http://127.0.0.1:8000/docs). Press Ctrl+C to stop both.
 
-Start the backend in the same terminal.
+To generate clips from a URL, set `GROQ_API_KEY` in `.env` using your [Groq API key](https://console.groq.com/) and restart. Start with a short, speech-heavy recording. The default input limit is 60 minutes. YouTube credentials are optional.
+
+To try the renderer without credentials, run these commands from the cloned repository.
 
 ```sh
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-log
+python3 start.py --install-only
+.venv/bin/python -m examples.demo
 ```
-
-In another terminal at the repository root, start the editor.
-
-```sh
-npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
-```
-
-Open [the editor](http://localhost:5173) or [the local API docs](http://localhost:8000/docs). Use one backend process. The default input limit is 60 minutes. Start with a short, speech-heavy recording to check the workflow.
 
 ## Data and permissions
 
@@ -69,4 +68,4 @@ Run `make check` after installing dependencies and activating the virtual enviro
 - [React components](frontend/src/components/) use [shared hooks](frontend/src/hooks/) for state and polling.
 - [Backend tests](tests/) and [frontend tests](frontend/tests/) cover failure recovery, media identity and publishing behavior.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the individual checks and how to submit changes.
+See the [release notes](CHANGELOG.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for the individual checks and how to submit changes.

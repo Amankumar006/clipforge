@@ -60,7 +60,21 @@ node --version
 
 ## 2. Clone & Install Dependencies
 
-### Backend
+### Quick start for macOS and Linux
+
+After installing the prerequisites, run the following commands.
+
+```bash
+git clone https://github.com/Amankumar006/clipforge.git
+cd clipforge
+python3 start.py
+```
+
+Open <http://127.0.0.1:5173>. Ctrl+C stops both servers. The first run installs dependencies into `.venv` and `frontend/node_modules`. The launcher runs the installers again when their input files change. Use `--refresh` to force reinstallation or `--install-only` to skip starting the servers. The launcher preserves existing configuration. After editing `.env`, restart with the same command.
+
+For a key-free test, follow the [offline demo](docs/demo.md). For URL processing, continue with sections 3 and 4. Skip the manual startup steps in section 6 if the launcher is already running.
+
+### Manual backend installation
 
 ```bash
 git clone https://github.com/Amankumar006/clipforge.git

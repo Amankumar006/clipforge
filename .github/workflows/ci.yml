@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install video tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+      - run: python start.py --install-only
+      - run: source .venv/bin/activate && make backend
+      - run: .venv/bin/python -m examples.demo
+      - name: Start both servers and capture the editor
+        shell: bash
+        run: |
+          python start.py &
+          launcher=$!
+          trap 'kill "$launcher" 2>/dev/null || true; wait "$launcher" || true' EXIT
+          for url in http://127.0.0.1:8000/openapi.json http://127.0.0.1:5173; do
+            curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-connrefused "$url" -o /dev/null
+          done
+          for size in 1440,1000 390,844; do
+            google-chrome --headless --disable-gpu --window-size="$size" --virtual-time-budget=5000 \
+              --user-data-dir="$RUNNER_TEMP/chrome-$size" --screenshot="editor-${size%,*}.png" \
+              --dump-dom http://127.0.0.1:5173 > "$RUNNER_TEMP/editor.html"
+            grep -q '<h1[^>]*>ClipForge</h1>' "$RUNNER_TEMP/editor.html"
+            test -s "editor-${size%,*}.png"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push'
+        with:
+          name: editor-screenshots
+          path: editor-*.png
+          retention-days: 7
+          if-no-files-found: error
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm --prefix frontend ci
+      - run: make frontend

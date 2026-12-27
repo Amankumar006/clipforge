@@ -25,3 +25,15 @@ class DistributionTests(unittest.TestCase):
                     self.assertTrue((ROOT / link.split("#")[0]).exists(), f"{name} links to {link}")
         config = (ROOT / ".env.example").read_text(encoding="utf-8")
         self.assertIn("GROQ_API_KEY=", config.splitlines())
+
+    def test_version_and_vector_assets(self):
+        import json
+        from xml.etree import ElementTree
+
+        from app import __version__
+
+        for name in ["package.json", "package-lock.json"]:
+            manifest = json.loads((ROOT / "frontend" / name).read_text())
+            self.assertEqual(manifest["version"], __version__)
+        for name in ["docs/banner.svg", "frontend/public/clipforge.svg"]:
+            self.assertTrue(ElementTree.parse(ROOT / name).getroot().tag.endswith("}svg"))

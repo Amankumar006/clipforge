@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First public source release candidate for macOS and Linux.
+
+- Start the API and editor together with `python3 start.py`. Existing configuration is preserved.
+- Try [two vertical exports](docs/demo.md) with generated footage and timed captions, without connecting an account.
+- Generate clips from spoken video with Groq transcription and ranking. Choose face tracking, center crop or the full picture.
+- Review captions and clips, save branded copies and optionally schedule uploads to YouTube.
+- Remove the unused Supabase client and declare the Node types used by the frontend tooling directly.
+
+### Before upgrading
+
+Back up local configuration, media and credentials privately. Use a single backend process on loopback. Reinstall with `python3 start.py --refresh` after switching versions. For a rollback, return to your previous source revision and reinstall its dependencies using that revision's setup guide.
+
+### Known limits
+
+Generating clips from a URL requires a Groq key and spoken material. Smart framing needs the bundled YuNet model. Caption rendering needs FFmpeg with libass. Uploads require your own Google OAuth configuration and are subject to channel limits.
+
+See the [license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md) and [security policy](SECURITY.md).

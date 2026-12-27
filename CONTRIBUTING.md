@@ -35,3 +35,7 @@ Install FFmpeg, ffprobe, libass and libx264 to exercise the media integration te
 - Resolve clips through `resolve_clip` and publish new files through `stage_export`. Preserve the selected file and its source timing.
 - Use the typed client in `frontend/src/api.ts` and shared hooks in `frontend/src/hooks/`. Abort or ignore stale responses after a selection changes.
 - Keep private examples under `.secrets/`. Use placeholders for configuration in version control.
+
+## Continuous integration
+
+The [CI workflow](.github/workflows/ci.yml) runs Backend and Frontend checks for pushes and pull requests targeting `main`. It installs dependencies on clean Ubuntu runners, tests the renderer with the [offline example](docs/demo.md) and checks that both local servers start. Successful pushes include an `editor-screenshots` artifact with desktop and mobile views for seven days.
