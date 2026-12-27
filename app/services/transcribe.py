@@ -1,16 +1,23 @@
-"""Chunked Groq Whisper transcription with word timestamps, real offsets, and caching."""
+"""Chunked Whisper transcription with word timestamps, real offsets, and caching."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
 
 from app.config import Settings
 from app.models import AudioChunk, Segment, Transcript, Word
 from app.utils.cache import CacheStore, read_json, write_json_atomic
-from app.utils.groq_client import GroqClient, StatusCallback
+from app.utils.groq_client import StatusCallback
 from app.utils.transcript import parse_transcript
 
 MANIFEST_NAME = "segments.json"
+
+
+class Transcriber(Protocol):
+    def transcribe_chunk(
+        self, path: Path, *, include_words: bool, prompt: str, on_status: StatusCallback | None,
+    ) -> dict: ...
 
 
 def _manifest_path(work_dir: Path, cache: CacheStore) -> Path:
@@ -65,14 +72,14 @@ def transcribe_chunks(
     work_dir: Path,
     settings: Settings,
     cache: CacheStore,
-    groq: GroqClient,
+    engine: Transcriber,
     *,
     require_words: bool = True,
     whisper_prompt: str = "",
     on_stage: Callable[[str], None] | None = None,
     on_status: StatusCallback | None = None,
 ) -> Transcript:
-    """Transcribe each chunk on Groq (with word timestamps) and apply real start offsets.
+    """Transcribe each chunk with the selected engine (with word timestamps) and apply real start offsets.
 
     Automatically re-transcribes any cached chunk lacking word timestamps (when
     require_words=True) or transcribed without the requested whisper_prompt.
@@ -108,7 +115,7 @@ def transcribe_chunks(
                 label = base_stage
             if on_stage is not None:
                 on_stage(label)
-            payload = groq.transcribe_chunk(
+            payload = engine.transcribe_chunk(
                 chunk.path,
                 include_words=True,
                 prompt=whisper_prompt,

@@ -148,6 +148,7 @@ def _library_entry(settings: Settings, folder: Path) -> tuple[float, LibraryJob]
                 start=number(meta.get("start")),
                 end=number(meta.get("end")),
                 score=number(meta.get("score")) or 0,
+                score_parts=meta.get("score_parts"),
                 reason=meta.get("reason") if isinstance(meta.get("reason"), str) else "",
                 size_bytes=clip.identity[2],
                 file_url=clip_url(settings, folder.name, path.name),

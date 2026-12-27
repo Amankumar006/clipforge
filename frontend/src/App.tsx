@@ -7,9 +7,7 @@ import type {
 } from '@/types';
 import {
   connectYouTube,
-  createJob,
   disconnectYouTubeChannel,
-  type Framing,
   getYouTubeStatus,
 } from '@/api';
 import { ClipStudio } from '@/components/ClipStudio';
@@ -22,7 +20,7 @@ import { BrandModal } from '@/components/BrandModal';
 import { UploadQueuePanel } from '@/components/UploadQueuePanel';
 
 import { useJobHistory } from '@/hooks/useJobHistory';
-import { useJobOptions } from '@/hooks/useJobOptions';
+import { NewProject } from '@/components/NewProject';
 import { useLibrary } from '@/hooks/useLibrary';
 import { clipKey, useUploadQueue } from '@/hooks/useUploadQueue';
 
@@ -42,13 +40,8 @@ function App() {
   const onGuard = useCallback((blocked: boolean, dirty: boolean) => { guard.current = { blocked, dirty }; }, []);
   const safeToLeave = () => !guard.current.blocked && (!guard.current.dirty ||
     window.confirm('Discard unsaved edits and switch clips?'));
-  const [url, setUrl] = useState('');
-  const { captions, setCaptions, framing, setFraming, names, setNames, corrections, setCorrections, options } = useJobOptions();
   const { libraryJobs, refreshLibrary, more, loading, error: libraryError } = useLibrary();
   const { jobs, renders, job, jobId, setJobId, track, trackRender, clipPoll, renderPoll } = useJobHistory(refreshLibrary);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
   const [selectedLibraryId, setSelectedLibraryId] = useState<string | null>(null);
 
   const [ytStatus, setYtStatus] = useState<YouTubeStatus | null>(null);
@@ -83,24 +76,12 @@ function App() {
     }
   }, [refreshLibrary, refreshYouTube]);
 
-  async function startJob(rawUrl: string) {
-    if (!rawUrl.trim() || isSubmitting || !safeToLeave()) return;
-    setSubmitError(null);
-    setIsSubmitting(true);
-    try {
-      track(await createJob(rawUrl.trim(), options()));
-      setSelectedLibraryId(null);
-      setSelection('');
-      setQuery('');
-      setPanel(null);
-      setUrl('');
-      setNames('');
-      setCorrections('');
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not start the job');
-    } finally {
-      setIsSubmitting(false);
-    }
+  function started(id: string) {
+    track(id);
+    setSelectedLibraryId(null);
+    setSelection('');
+    setQuery('');
+    setPanel(null);
   }
 
   const handleConnectYouTube = async (clientKey?: string) => {
@@ -170,7 +151,7 @@ function App() {
             {pending > 0 && <b>{pending}</b>}</button>
           <button aria-label="YouTube channels" onClick={() => setPanel('channels')}><Youtube />
             <span>Channels{ytStatus?.channels.length ? ' · ' + ytStatus.channels.length : ''}</span></button>
-          <button className="cf-btn new" onClick={() => { setSubmitError(null); setPanel('new'); }}><Plus />New project</button>
+          <button className="cf-btn new" onClick={() => setPanel('new')}><Plus />New project</button>
         </div>
       </header>
 
@@ -219,71 +200,7 @@ function App() {
         </div>
       </div>
     </div>
-    {panel === 'new' && <StudioDialog title="New project" close={() => { if (!isSubmitting) setPanel(null); }} wide>
-      <p className="mb-4 text-sm text-zinc-600">Paste a video URL you have permission to use. Groq processes the audio and transcript.</p>
-          <form
-            className="flex flex-col gap-3 sm:flex-row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void startJob(url);
-            }}
-          >
-            <input
-              id="video-url"
-              name="video-url"
-              aria-label="Source video URL"
-              type="url"
-              required
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://www.youtube.com/watch?v=…"
-              className="h-11 min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-3.5 text-sm text-zinc-900 placeholder-zinc-400 outline-none transition-colors focus:border-zinc-900"
-            />
-            <button
-              type="submit"
-              disabled={isSubmitting || !url.trim()}
-              className="h-11 rounded-lg bg-zinc-900 px-6 text-sm font-medium text-white transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {isSubmitting ? 'Starting…' : 'Generate clips'}
-            </button>
-          </form>
-
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-600">
-            <label className="inline-flex cursor-pointer items-center gap-2 select-none">
-              <input
-                id="burn-captions"
-                name="burn-captions"
-                type="checkbox"
-                checked={captions ?? false}
-                onChange={(e) => setCaptions(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-zinc-300"
-              />
-              Burn in captions {captions === undefined && '(server default)'}
-            </label>
-            <label>Framing
-              <select value={framing ?? ''} onChange={(e) => setFraming(e.target.value as Framing)}
-                className="ml-2 rounded border p-1">
-                {!framing && <option value="">Server default</option>}
-                <option value="smart">Smart · face tracking</option>
-                <option value="full">Full picture · blurred background</option>
-                <option value="center">Center crop</option>
-              </select>
-            </label>
-          </div>
-          <details className="mt-3 text-xs text-zinc-600">
-            <summary className="cursor-pointer">Pronunciation and caption glossary</summary>
-            <div className="mt-2 grid gap-2 sm:grid-cols-2">
-              <label>Names, separated by commas
-                <input className="block w-full rounded border p-2" value={names} onChange={(e) => setNames(e.target.value)} />
-              </label>
-              <label>Corrections, one original = replacement per line
-                <textarea className="block w-full rounded border p-2" value={corrections} onChange={(e) => setCorrections(e.target.value)} />
-              </label>
-            </div>
-            Entries are saved for this YouTube video. These fields clear when the job starts.
-          </details>
-      {submitError && <p role="alert" className="mt-3 text-sm text-red-700">{submitError}</p>}
-    </StudioDialog>}
+    {panel === 'new' && <NewProject close={() => setPanel(null)} onStarted={started} safeToLeave={safeToLeave} />}
     {panel === 'channels' && <StudioDialog title="YouTube channels" close={() => setPanel(null)} wide>
       <div className="mb-4 text-sm text-zinc-600">Manage channels here. Choose Export on a clip to schedule it.</div>
           <YouTubeBar

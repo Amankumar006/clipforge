@@ -60,6 +60,7 @@ export function ClipStudio({ clip, onGuard, onSaved, onBrand, onSchedule, upload
   const studio = useStudio(clip, onSaved, onGuard);
   const { edit, track, result, busy, error, issue } = studio;
   const [show, setShow] = useState(false);
+  const [showScore, setShowScore] = useState(false);
   const preview = useRef<HTMLElement>(null);
   const output = result ?? (!studio.dirty && clip !== sampleClip ? clip : null);
   const upload = output ? uploadFor(output) : undefined;
@@ -68,6 +69,8 @@ export function ClipStudio({ clip, onGuard, onSaved, onBrand, onSchedule, upload
     <div className="editor-bar">
       <div className="clip-name"><h2 title={clip.title}>{clip.title}</h2>
         <small>{clip === sampleClip ? 'Sample project' : clip.filename} · {studio.dirty ? 'Unsaved edits' : result ? 'Copy saved' : 'Preview'}</small></div>
+      {clip.score_parts && <button className="score-btn" aria-label="Explain highlight score"
+        onClick={() => setShowScore(true)}>{clip.score}<span>/100</span></button>}
       <div className="history-buttons">
         <button disabled={!studio.canUndo || !!busy} title="Undo" aria-label="Undo" onClick={() => studio.undo()}><Undo2 /></button>
         <button disabled={!studio.canRedo || !!busy} title="Redo" aria-label="Redo" onClick={() => studio.undo(true)}><Redo2 /></button>
@@ -84,6 +87,15 @@ export function ClipStudio({ clip, onGuard, onSaved, onBrand, onSchedule, upload
         prepare={() => void studio.run('prepare')} />
     </fieldset> : !error && <div className="wait"><Loader2 className="animate-spin" /> Opening clip…</div>}
     {busy && !show && <div className="wait" role="status"><Loader2 className="animate-spin" /> {busy}</div>}
+    {showScore && clip.score_parts && <StudioDialog title="Highlight score" close={() => setShowScore(false)}>
+      <div className="score-details">
+        <strong>{clip.score} / 100</strong>
+        <p>{clip.reason}</p>
+        {Object.entries(clip.score_parts).map(([label, value]) =>
+          <label key={label}>{label}<progress max="25" value={value} /><span>{value} / 25</span></label>)}
+        <p>The local ranking uses the original words and timing. It helps compare cuts from this video. It cannot predict views.</p>
+      </div>
+    </StudioDialog>}
     {show && <StudioDialog title={result ? 'Export ready' : 'Export clip'} close={() => { if (!busy) setShow(false); }}>
       <div className="export-body">
         <h3>{output?.title ?? clip.title}</h3>

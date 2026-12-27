@@ -96,7 +96,8 @@ class CacheStore:
         return self.transcripts_dir(work_dir) / f"{chunk_stem}.json"
 
     def glossary_path(self, video_id: str) -> Path:
-        return self.video_dir(video_id) / "glossary.json"
+        filename = "glossary.local.json" if self.settings.whisper_model.startswith("local/") else "glossary.json"
+        return self.video_dir(video_id) / filename
 
     def load_glossary(self, video_id: str | None) -> VideoGlossary:
         if not video_id:

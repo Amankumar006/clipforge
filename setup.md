@@ -1,6 +1,6 @@
 # ClipForge Setup Guide
 
-This guide covers everything needed to install, configure, run, and connect **ClipForge** locally from scratch, including **Groq** transcription/clip selection, **FFmpeg** captions and smart 9:16 framing, and **Google OAuth 2.0** for direct YouTube Shorts uploads and scheduling.
+This guide covers everything needed to install, configure, run, and connect **ClipForge** locally from scratch, including **local Whisper** or **Groq** transcription and clip selection, **FFmpeg** captions and smart 9:16 framing, and **Google OAuth 2.0** for direct YouTube Shorts uploads and scheduling.
 
 > **Security note:** Never commit `.env`, `.secrets/`, `client_secret*.json`, `youtube_tokens.json`, `jobs/`, or `cache/`. Keep all API keys and OAuth files local only.
 
@@ -13,7 +13,7 @@ ClipForge runs as a local, single-user studio inside one repository:
 | Component | Path | Purpose |
 | --- | --- | --- |
 | Backend API | `app/main.py`, `app/application.py`, `app/routes/` | FastAPI server (jobs, file serving, saved-job library, YouTube OAuth & resumable uploads) |
-| Pipeline | `app/pipeline.py` | Sequential pipeline: download → audio split → Groq Whisper → clip selection → FFmpeg render |
+| Pipeline | `app/pipeline.py` | Sequential pipeline: file import or download → audio split → local or Groq Whisper → clip selection → FFmpeg render |
 | Face Model | `app/assets/face_detection_yunet_2023mar.onnx` | Local YuNet ONNX model used for 2 FPS smart 9:16 face-tracking crops |
 | Frontend UI | `frontend/` | Vite + React + TypeScript UI for generating, previewing, downloading, and scheduling Shorts |
 | Local State | `cache/`, `jobs/`, `.secrets/` | Cached downloads/transcripts, rendered MP4 clips, and `0600` OAuth credentials/tokens (all gitignored) |
@@ -28,7 +28,7 @@ ClipForge runs as a local, single-user studio inside one repository:
 | **Python 3.10+** | Developed and tested on Python **3.12**. |
 | **Node.js 20.19+ (20.x) or 22.12+** | Required for the Vite frontend **and** used by `yt-dlp` as a JavaScript runtime (`deno`, `node`, `bun`, or `quickjs` are auto-detected). |
 | **FFmpeg with `libass` + `ffprobe`** | Required for burned-in ASS captions (`ass` filter) and media probing. |
-| **Groq API Key** | Check your account limits for transcription (`whisper-large-v3-turbo`) and clip ranking (`openai/gpt-oss-120b`). |
+| **Groq API Key (optional)** | Check your account limits for transcription (`whisper-large-v3-turbo`) and clip ranking (`openai/gpt-oss-120b`). |
 | **Google Cloud Project** | *Optional* — required only for connecting YouTube channels and uploading/scheduling directly from the UI. |
 
 ### Install FFmpeg (macOS)
@@ -72,7 +72,7 @@ python3 start.py
 
 Open <http://127.0.0.1:5173>. Ctrl+C stops both servers. The first run installs dependencies into `.venv` and `frontend/node_modules`. The launcher runs the installers again when their input files change. Use `--refresh` to force reinstallation or `--install-only` to skip starting the servers. The launcher preserves existing configuration. After editing `.env`, restart with the same command.
 
-For a key-free test, follow the [offline demo](docs/demo.md). For URL processing, continue with sections 3 and 4. Skip the manual startup steps in section 6 if the launcher is already running.
+For a key-free test, follow the [offline demo](docs/demo.md). For Groq processing, continue with sections 3 and 4. Skip the manual startup steps in section 6 if the launcher is already running.
 
 ### Manual backend installation
 
@@ -100,6 +100,16 @@ npm --prefix frontend ci
 
 ---
 
+### Local Whisper
+
+From the project root run `python3 start.py --local`. This installs [faster-whisper](https://github.com/SYSTRAN/faster-whisper) with its native dependencies into the project environment and checks the selected multilingual model. Internet access is needed for missing packages or weights during setup. Add `--install-only` to prepare without launching. Ordinary jobs use only cached weights. If the model cannot load the job stops, with no automatic switch to a cloud service.
+
+The default `LOCAL_WHISPER_MODEL=base` uses CPU int8 inference. Other supported values are `tiny`, `small` and `medium`. Change the setting in `.env` and repeat setup to switch. Keep enough space for the model, a copy of imported media in `jobs/<id>/source/input.mp4` and the rendered clips. MP4 and MOV imports need an initial file-type box, an audio track and a video track. The default maximum duration is 60 minutes.
+
+The [local selector](app/services/highlights.py) groups timed words at punctuation and pauses. It evaluates passages lasting 5–60 seconds, avoids long gaps and discards repeated phrases. Opening cues, detail, speech pacing and sentence completion contribute up to 25 points each. Word-based cues currently favor English and Hindi. The top five distinct, non-overlapping cuts are eligible for export. A video may yield fewer clips or none. Check the timing, transcript and meaning before publishing.
+
+Local and cloud transcripts and per-video glossaries use separate caches. Local mode still downloads the source for URL jobs. To keep content offline, import a local file, enter publishing metadata manually and skip YouTube actions.
+
 ## 3. Get a Groq API Key
 
 1. Sign in at <https://console.groq.com/>.
@@ -124,7 +134,7 @@ Edit `.env` with your local values:
 # Maximum allowed video duration in minutes (default: 60)
 MAX_MINUTES=60
 
-# Required: Groq API key
+# Only for Groq transcription, ranking and optional drafts
 GROQ_API_KEY=<your-groq-api-key>
 
 # Optional Groq model and token-per-minute overrides
@@ -157,7 +167,8 @@ SMART_FRAMING=true
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `GROQ_API_KEY` | *(required)* | API key for Whisper transcription and LLM clip ranking |
+| `GROQ_API_KEY` | *(optional)* | Groq transcription, LLM ranking and publishing drafts |
+| `LOCAL_WHISPER_MODEL` | `base` | CPU Whisper model installed by `python3 start.py --local` |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Chat model used for candidate extraction and ranking |
 | `GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Whisper model used for chunk transcription with word timestamps |
 | `GROQ_TPM_LIMIT` | `8000` | Prompt-token budgeting limit for chunking and ranking calls |
@@ -388,7 +399,9 @@ Each profile entry lets you customize:
 | --- | --- | --- |
 | `GET` | `/jobs/defaults/config` | Server caption and framing defaults |
 | `GET` | `/jobs` | Recent clip jobs, including active and interrupted jobs |
-| `POST` | `/jobs` | Queue a clip job (`url`, optional `framing`, `captions`, `prompt_names`, `caption_corrections`) |
+| `GET` | `/processing` | Check local model and Groq key availability without exposing credentials |
+| `POST` | `/jobs/file` | Local only. Raw MP4/MOV bytes as `application/octet-stream`. Optional `X-ClipForge-Options` contains percent-encoded JSON with framing, captions and glossary options. |
+| `POST` | `/jobs` | Queue a clip job (`url`, `processing` set to `local` or `groq` (default), optional `framing`, `captions`, `prompt_names`, `caption_corrections`) |
 | `GET` | `/jobs/{job_id}` | Poll job status, active stage, rate-limit notes, and generated clips |
 | `GET` | `/files/{job_id}/{name}` | Stream/download a generated MP4 file |
 | `GET` | `/library/jobs` | Completed exports, newest jobs first. Use `offset` and `limit` (default 20, maximum 100) |
@@ -425,7 +438,7 @@ If the server cannot confirm the final upload, check the channel in YouTube Stud
 
 ### Per-Video Whisper Prompt & Caption Corrections
 
-When submitting directly via `POST /jobs`, you can pass optional glossary fields (saved to `cache/<video_id>/glossary.json` for reuse):
+When submitting directly via `POST /jobs`, you can pass optional glossary fields. ClipForge saves them under `cache/<video_id>/` as `glossary.local.json` for local processing or `glossary.json` for Groq.
 
 ```json
 {

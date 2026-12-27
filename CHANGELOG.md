@@ -4,6 +4,7 @@
 
 First public source release candidate for macOS and Linux.
 
+- Import local MP4 and MOV files, transcribe on CPU with optional Whisper and inspect the score for each detected highlight.
 - Edit clips in the responsive studio with a searchable library, filmstrip, trim controls, timed captions and undo.
 - Export a separate MP4 and review it before downloading, branding or scheduling. A local sample needs no account.
 - Start the API and editor together with `python3 start.py`. Existing configuration is preserved.
@@ -18,6 +19,6 @@ Back up local configuration, media and credentials privately. Use a single backe
 
 ### Known limits
 
-Generating clips from a URL requires a Groq key and spoken material. Smart framing needs the bundled YuNet model. Caption rendering needs FFmpeg with libass. Uploads require your own Google OAuth configuration and are subject to channel limits.
+Highlight selection requires speech. Local transcription needs the optional model setup. Cloud transcription and generated publishing drafts need a Groq key. Smart framing needs the bundled YuNet model. Caption rendering needs FFmpeg with libass. Uploads require your own Google OAuth configuration and are subject to channel limits.
 
 See the [license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md) and [security policy](SECURITY.md).

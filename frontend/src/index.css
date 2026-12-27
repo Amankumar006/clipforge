@@ -228,3 +228,47 @@
   .studio-dialog { padding:16px }
   .cue textarea, .seconds { font-size:16px }
 }
+
+/* Project source and local score breakdown */
+.project-fields { display:grid; gap:16px; min-width:0; font-size:14px }
+.source-switch, .processor { display:flex; align-items:stretch; gap:6px }
+.source-switch { background:#f3f3f6; border-radius:10px; padding:4px }
+.source-switch button, .processor button {
+  display:flex; align-items:center; justify-content:center; gap:8px; flex:1; border:1px solid transparent;
+  border-radius:8px; padding:9px; color:#52525b; font-weight:550;
+}
+.project-fields button svg { width:17px; height:17px }
+.source-switch [aria-pressed=true] { background:white; color:#191920; box-shadow:0 1px 4px #0001 }
+.processor button { border-color:#dedee6; padding:13px 10px }
+.processor [aria-pressed=true] { color:#49317f; background:#f4f0ff; border-color:#9981da }
+.processor button:disabled { opacity:.46; cursor:not-allowed }
+.processor small { color:#777184; font-weight:400; text-transform:capitalize }
+.processor-note { margin-top:-5px; line-height:1.55; font-size:13px; color:#535460 }
+.file-picker { border:1px dashed #adabb9; border-radius:9px; padding:14px; font-size:13px }
+.file-picker input { display:block; max-width:100%; margin-top:10px }
+.project-fields input[type=url], .project-fields select, .project-fields details :is(input,textarea) {
+  width:100%; min-width:0; border:1px solid #d4d4dc; border-radius:8px; padding:10px;
+}
+.project-options, .project-options label { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
+.project-options { justify-content:space-between }
+.project-options select { width:auto; padding:7px }
+.project-fields details { font-size:13px; color:#494852 }
+.project-fields details label { display:block; margin-top:12px }
+.project-fields details :is(input,textarea) { margin-top:6px }
+.project-fields summary { cursor:pointer }
+.project-fields .primary { min-height:44px }
+.score-btn { flex:none; padding:6px 9px; background:#253935; color:#95eccd; border:1px solid #365d50; font-size:13px; border-radius:7px; font-weight:600 }
+.score-btn span { font-size:11px; font-weight:400 }
+.score-details { display:grid; gap:14px; font-size:14px }
+.score-details strong { font-size:24px }
+.score-details p { color:#535460; font-size:13px }
+.score-details label { display:grid; grid-template-columns:70px minmax(0,1fr) 54px; gap:12px; align-items:center }
+.score-details progress { width:100%; accent-color:#7852ce }
+@media (max-width:550px) {
+  .processor button { flex-wrap:wrap; font-size:13px; padding:10px 4px; gap:4px }
+  .processor small, .score-btn span { display:none }
+  .project-options { font-size:13px }
+  .project-fields { grid-template-columns:minmax(0,1fr) }
+  .source-switch button { font-size:13px; padding-inline:4px }
+  .project-fields input[type=url], .project-fields details :is(input,textarea) { font-size:16px }
+}

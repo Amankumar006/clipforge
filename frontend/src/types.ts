@@ -6,6 +6,7 @@ export interface Clip {
   filename: string;
   job_id: string;
   score: number;
+  score_parts?: Record<string, number> | null;
   reason: string;
   size_bytes?: number;
 }

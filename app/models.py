@@ -10,12 +10,16 @@ from pydantic import BaseModel, Field
 JobStatus = Literal["queued", "processing", "completed", "failed"]
 
 
-class JobRequest(BaseModel):
-    url: str
+class JobOptions(BaseModel):
     framing: Literal["smart", "center", "full"] | None = None
     captions: bool | None = None
     prompt_names: list[str] | None = None
     caption_corrections: dict[str, str] | None = None
+
+
+class JobRequest(JobOptions):
+    url: str
+    processing: Literal["local", "groq"] = "groq"
 
 
 class ClipOutput(BaseModel):
@@ -27,6 +31,7 @@ class ClipOutput(BaseModel):
     file_url: str
     score: float = 0.0
     reason: str = ""
+    score_parts: dict[str, int] | None = None
 
 
 class JobCreateResponse(BaseModel):
@@ -47,6 +52,7 @@ class LibraryClip(BaseModel):
     end: float | None = None
     score: float = 0.0
     reason: str = ""
+    score_parts: dict[str, int] | None = None
     size_bytes: int
     file_url: str
 
@@ -444,6 +450,7 @@ class RankedClip:
     score: float
     reason: str
     rank_source: str = "llm"
+    score_parts: dict[str, int] | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -454,6 +461,7 @@ class RankedClip:
             "score": self.score,
             "reason": self.reason,
             "rank_source": self.rank_source,
+            **({"score_parts": self.score_parts} if self.score_parts else {}),
         }
 
 

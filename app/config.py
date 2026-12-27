@@ -46,6 +46,7 @@ class Settings:
     groq_api_key: str = field(default="", repr=False)
     groq_model: str = "openai/gpt-oss-120b"
     whisper_model: str = "whisper-large-v3-turbo"
+    local_whisper_model: str = "base"
     captions_enabled: bool = True
     ffmpeg_path: str = ""
     video_encoder: str = "auto"
@@ -152,6 +153,7 @@ class Settings:
             groq_api_key=os.getenv("GROQ_API_KEY", "").strip(),
             groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip(),
             whisper_model=os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo").strip(),
+            local_whisper_model=os.getenv("LOCAL_WHISPER_MODEL", "base").strip() or "base",
             captions_enabled=_parse_bool(os.getenv("CAPTIONS_ENABLED"), True),
             video_encoder=os.getenv("VIDEO_ENCODER", "auto").strip(),
             ffmpeg_path=os.getenv("FFMPEG_PATH", "").strip(),

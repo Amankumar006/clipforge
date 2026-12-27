@@ -286,6 +286,7 @@ export function ScheduleModal({
             </div>
           </div>
 
+          <p className="text-xs text-zinc-600">Generating a draft sends clip text and your context to Groq. You can enter the details manually.</p>
           {/* Grounded Shorts Packaging Assistant */}
           <section className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/80 p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

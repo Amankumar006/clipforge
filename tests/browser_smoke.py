@@ -58,6 +58,11 @@ def smoke(client):
 
     click("New project")
     assert visible("dialog #video-url")
+    click("Local file")
+    assert visible('dialog input[type="file"]')
+    assert execute("return document.querySelectorAll('.processor button')[1].disabled")
+    click("Video URL")
+    assert visible("dialog #video-url")
     click("Close")
     click("Style")
     click("gold")

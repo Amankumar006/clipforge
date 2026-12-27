@@ -2,7 +2,7 @@
 
 # ClipForge
 
-Review, caption and export vertical clips in a local React editor. A FastAPI backend processes video on your computer and sends audio and text to Groq for transcription, clip selection and optional publishing drafts.
+Review, caption and export vertical clips in a local React editor. Choose local Whisper and on-device highlight scoring or use Groq for cloud transcription and ranking. The FastAPI backend renders clips on your computer.
 
 [Quick start](#run-locally) · [Offline demo](docs/demo.md) · [Setup](setup.md) · [API](setup.md#api-endpoints) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 
@@ -21,6 +21,16 @@ Open **Solar eclipse** in the clip library to practice without a key. ClipForge 
 3. Choose **Export → Render and save copy**. Review the saved 1080 × 1920 MP4 before downloading, branding or scheduling it. Reopen saved edits from **All projects**.
 
 Edits stay in memory until exported. For generated clips with burned subtitles, choose **Edit captions** to rebuild the preview from the original source. Keep the source and the hidden `.editor/` files with the job. Removing these files can prevent later caption replacement. Branded or imported videos can have text permanently embedded in the image. A new caption track goes over that image.
+
+## Find highlights on your computer
+
+Run `python3 start.py --local` to install the optional CPU transcription engine, fetch any missing model weights and start the app. After installation you can restart with `python3 start.py`.
+
+1. Choose **New project → Local file** and select an MP4 or MOV with speech, up to 2 GiB. File imports always use Local Whisper. For a supported online video, select **Video URL → Local Whisper**.
+2. Pick framing and captions, then choose **Generate clips**. ClipForge finds candidate passages and removes overlapping or repetitive selections.
+3. Open a clip and select its score to see the opening, detail, pacing and finish breakdown. Scores describe the original passage. They do not predict views or update after manual edits.
+
+Local file transcription and scoring work offline after setup. A URL still contacts the source host. [See model choices, limitations and storage](setup.md#local-whisper).
 
 ## From a video to a Short
 
@@ -47,7 +57,7 @@ python3 start.py
 
 The launcher creates a virtual environment, installs dependencies and starts both servers. It creates `.env` only if missing. Open [the editor](http://127.0.0.1:5173) or [the local API docs](http://127.0.0.1:8000/docs). Press Ctrl+C to stop both.
 
-To generate clips from a URL, set `GROQ_API_KEY` in `.env` using your [Groq API key](https://console.groq.com/) and restart. Start with a short, speech-heavy recording. The default input limit is 60 minutes. YouTube credentials are optional.
+To use Groq, set `GROQ_API_KEY` in `.env` using your [Groq API key](https://console.groq.com/) and restart. Start with a short, speech-heavy recording. The default input limit is 60 minutes. YouTube credentials are optional.
 
 To try the renderer without credentials, run these commands from the cloned repository.
 
@@ -64,7 +74,8 @@ python3 start.py --install-only
 | --- | --- |
 | Your computer | Source downloads, transcripts and clips under `cache/` and `jobs/`. Credentials, branding assets and upload history under `.secrets/`. |
 | Source host | Requests for the video URL and media, made by yt-dlp. |
-| Groq | Audio chunks, transcripts, prompts and any context or examples used in drafting. Provider limits and fees may apply. |
+| Model host | The optional local setup downloads model files from Hugging Face. |
+| Groq | Cloud processing sends audio and prompts for transcription and transcript text for ranking. Requesting a publishing draft sends text and context even for locally generated clips. Provider limits and fees may apply. |
 | Google and YouTube | Optional OAuth connection, channel and schedule lookups, and the video and metadata you submit for upload. |
 
 Review rights, captions and generated claims before publishing. The project license covers ClipForge code. It does not grant permission to reuse other people's media, logos or fonts. See [third-party notices](THIRD_PARTY_NOTICES.md) for the included face model.

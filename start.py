@@ -64,7 +64,7 @@ def install(refresh=False):
         with env.open("xb") as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write((ROOT / ".env.example").read_bytes())
-        print("Created .env. Add GROQ_API_KEY and restart to generate clips from URLs.")
+        print("Created .env. Use --local for Whisper or set GROQ_API_KEY for cloud processing.")
 
 
 def serve():
@@ -100,9 +100,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", action="store_true", help="run both dependency installers again")
     parser.add_argument("--install-only", action="store_true", help="install without starting servers")
+    parser.add_argument("--local", action="store_true", help="install local Whisper and fetch missing model weights")
     args = parser.parse_args()
     check_tools()
     install(args.refresh)
+    if args.local:
+        requirements = ROOT / "requirements-local.txt"
+        install_if_changed(
+            VENV / ".clipforge-local", [requirements],
+            [PYTHON, "-m", "pip", "install", "-r", requirements], force=args.refresh,
+        )
+        subprocess.run([PYTHON, "-m", "app.services.local_whisper"], cwd=ROOT, check=True)
     if args.install_only:
         return 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))

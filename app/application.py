@@ -29,7 +29,7 @@ def create_app(settings: Settings) -> FastAPI:
     youtube = YouTubeService(settings)
     branding = BrandingService(settings)
     job_queue = JobQueue(
-        lambda job_id, url, captions, prompt_names, caption_corrections, framing: run_pipeline(
+        lambda job_id, url, captions, prompt_names, caption_corrections, framing, processing: run_pipeline(
             job_id,
             url,
             settings=settings,
@@ -38,6 +38,7 @@ def create_app(settings: Settings) -> FastAPI:
             groq=groq,
             captions_enabled=captions,
             framing=framing,
+            processing=processing,
             prompt_names=prompt_names,
             caption_corrections=caption_corrections,
         )

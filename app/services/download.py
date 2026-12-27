@@ -1,6 +1,7 @@
 """YouTube/URL metadata check and cached media download service."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ from app.models import SourceMedia
 from app.utils.cache import SAFE_ID_RE, CacheStore
 from app.utils.ffmpeg import (
     probe_duration,
+    probe_video_dimensions,
     resolve_ffmpeg,
     run_command,
     run_ffmpeg,
@@ -205,3 +207,13 @@ def prepare_source(
         video_id=video_id,
         from_cache=False,
     )
+
+def uploaded_source(job_folder: Path, settings: Settings) -> SourceMedia:
+    """Resolve only the file staged for this job. Never accept client filesystem paths."""
+    path = job_folder / "source" / "input.mp4"
+    duration = probe_duration(path, timeout=settings.ffprobe_timeout_seconds)
+    if not math.isfinite(duration) or duration < 5:
+        raise RuntimeError("Choose a video with at least five seconds of speech.")
+    check_duration_limit(duration, settings)
+    probe_video_dimensions(path, timeout=settings.ffprobe_timeout_seconds)
+    return SourceMedia(path, path.parent, duration, None, False)

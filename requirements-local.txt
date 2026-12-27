@@ -1,0 +1,2 @@
+# Optional CPU transcription. Install with python3 start.py --local.
+faster-whisper==1.2.1

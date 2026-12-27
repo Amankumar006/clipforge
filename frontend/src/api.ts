@@ -68,9 +68,40 @@ export interface JobOptions {
   caption_corrections?: Record<string, string>;
 }
 
-export async function createJob(url: string, options: JobOptions): Promise<string> {
+export type Processing = 'local' | 'groq';
+export interface ProcessingStatus {
+  local_ready: boolean;
+  groq_ready: boolean;
+  model: string;
+  message: string;
+}
+
+export const getProcessing = (signal: AbortSignal) =>
+  request<ProcessingStatus>('/processing', 'Could not check processing options', { signal });
+
+export function loopbackApi() {
+  const endpoint = new URL(API_BASE, window.location.href);
+  return ['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname);
+}
+
+export async function createFileJob(file: File, options: JobOptions): Promise<string> {
+  if (!loopbackApi()) throw Error('Local videos require a loopback API address.');
+  if (!file.size || file.size > 2 * 1024 ** 3) throw Error('Choose a video up to 2 GiB.');
+  const encoded = encodeURIComponent(JSON.stringify(options));
+  if (encoded.length > 8192) throw Error('Shorten the caption glossary.');
+  const res = await fetch(API_BASE + '/jobs/file', {
+    method: 'POST', body: file, redirect: 'error',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-ClipForge-Options': encoded },
+  });
+  if (!res.ok) throw new ApiError(await readErrorMessage(res, 'Could not import video'), res.status);
+  const { job_id } = await res.json();
+  if (!job_id) throw Error('Server did not return a job ID');
+  return job_id;
+}
+
+export async function createJob(url: string, options: JobOptions, processing: Processing = 'groq'): Promise<string> {
   const data = await request<{ job_id: string }>('/jobs', 'Failed to create job', {
-    method: 'POST', body: { url, ...options },
+    method: 'POST', body: { url, ...options, processing },
   });
   if (!data.job_id) throw new Error('Server did not return a job_id');
   return data.job_id;

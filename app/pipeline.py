@@ -4,13 +4,16 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TypeVar
 
 from app.config import Settings
 from app.jobs import JobStore
 from app.models import SourceMedia
 from app.services.audio import extract_audio_chunks
-from app.services.download import prepare_source
+from app.services.download import prepare_source, uploaded_source
+from app.services.highlights import local_highlights
+from app.services.local_whisper import LocalWhisper, model_path
 from app.services.render import render_clips
 from app.services.select import pick_clips
 from app.services.transcribe import load_full_cached_transcript, transcribe_chunks
@@ -48,6 +51,7 @@ def run_pipeline(
     store: JobStore,
     cache: CacheStore,
     groq: GroqClient,
+    processing: str = "groq",
     framing: str | None = None,
     captions_enabled: bool | None = None,
     prompt_names: list[str] | None = None,
@@ -68,17 +72,30 @@ def run_pipeline(
 
     try:
         store.set_processing(job_id)
-        groq.require_api_key()
+        local = processing == "local"
+        if local:
+            folder = model_path(settings.local_whisper_model)
+            # Separate prompt and transcript caches by provider, model and exact snapshot.
+            settings = replace(settings, whisper_model=f"local/{settings.local_whisper_model}/{folder.name}")
+            cache = CacheStore(settings)
+            engine = LocalWhisper(folder)
+        elif processing == "groq" and url:
+            groq.require_api_key()
+            engine = groq
+        else:
+            raise ValueError("Choose a valid processing mode and source.")
+        need_words = local or use_captions
         # Fail fast if captions are enabled and FFmpeg lacks libass support.
         resolve_ffmpeg(preferred_path=settings.ffmpeg_path, require_libass=use_captions)
         job_folder.mkdir(parents=True, exist_ok=True)
 
         source = _timed_stage(
             job_id,
-            "Downloading video",
+            "Downloading video" if url else "Reading local video",
             store,
             stage_timings,
-            lambda: prepare_source(url, job_folder, settings, cache, on_stage=on_stage),
+            lambda: (prepare_source(url, job_folder, settings, cache, on_stage=on_stage)
+                     if url else uploaded_source(job_folder, settings)),
         )
 
         # Load per-video glossary (Whisper prompt names + caption phrase corrections).
@@ -95,7 +112,7 @@ def run_pipeline(
         cached_transcript = load_full_cached_transcript(
             source.work_dir,
             cache,
-            require_words=use_captions,
+            require_words=need_words,
             expected_prompt=whisper_prompt,
         )
         if cached_transcript is not None:
@@ -123,8 +140,8 @@ def run_pipeline(
                     source.work_dir,
                     settings,
                     cache,
-                    groq,
-                    require_words=use_captions,
+                    engine,
+                    require_words=need_words,
                     whisper_prompt=whisper_prompt,
                     on_stage=on_stage,
                     on_status=on_status,
@@ -137,10 +154,12 @@ def run_pipeline(
 
         picks = _timed_stage(
             job_id,
-            "Finding clips with Groq",
+            "Scoring local highlights" if local else "Finding clips with Groq",
             store,
             stage_timings,
-            lambda: pick_clips(
+            lambda: local_highlights(
+                transcript, source.duration, job_folder / "candidates.json", settings.top_clips,
+            ) if local else pick_clips(
                 job_id,
                 transcript.segments,
                 source.duration,

@@ -128,6 +128,8 @@ def render_clips(
             "score": clip.score, "reason": clip.reason, "job_id": job_id, "filename": name,
             "file_url": clip_url(settings, job_id, name),
         }
+        if clip.score_parts:
+            item["score_parts"] = clip.score_parts
         meta = {**item, "origin": name, "video_id": video_id, "framing": mode,
                 "source_identity": identity(abs_source.stat()), "captions": ass_name}
         if words and not ass_name:

@@ -118,9 +118,10 @@ class JobQueue:
         prompt_names: list[str] | None = None,
         caption_corrections: dict[str, str] | None = None,
         framing: str | None = None,
+        processing: str = "groq",
     ) -> None:
         self.start()
-        self._queue.put((job_id, url, captions, prompt_names, caption_corrections, framing))
+        self._queue.put((job_id, url, captions, prompt_names, caption_corrections, framing, processing))
 
     def stop(self) -> None:
         if self._thread is None or not self._thread.is_alive():
