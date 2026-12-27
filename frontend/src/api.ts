@@ -60,7 +60,7 @@ async function request<T>(path: string, fallback: string, options: Options = {})
   return res.json();
 }
 
-export type Framing = 'center' | 'smart' | 'full';
+export type Framing = 'center' | 'smart' | 'speaker' | 'full';
 export interface JobOptions {
   captions?: boolean;
   framing?: Framing;
@@ -308,3 +308,6 @@ export const cleanVideo = (clip: Clip, revision: string) =>
 
 export const saveEdit = (clip: Clip, body: Edit) =>
   request<Clip>(studioPath(clip) + '/export', 'Could not export this cut', { method: 'POST', body });
+
+export const scanPauses = (clip: Clip) =>
+  request<Pick<Edit, 'revision' | 'cuts'>>(studioPath(clip) + '/pauses', 'Could not check pauses', { method: 'POST' });

@@ -17,8 +17,10 @@ Review, caption and export vertical clips in a local React editor. Choose local 
 Open **Solar eclipse** in the clip library to practice without a key. ClipForge generates this silent sample locally on first use.
 
 1. Drag across the filmstrip to seek. Drag the violet handles to trim, or enter start and end times under **Trim**.
-2. Select a caption timestamp to jump there. Change its text or timing, split it at the playhead, or add a new line in a gap. **Style** controls size, color and position. Undo and redo keep up to 50 changes.
+2. Select a caption timestamp to jump there. Change its text or timing, split it at the playhead, or add a new line in a gap. **Style** controls size, color, position and animation. Choose **Fade** for a soft entrance and exit or **Pop** for a brief scale effect. Undo and redo keep up to 50 changes.
 3. Choose **Export → Render and save copy**. Review the saved 1080 × 1920 MP4 before downloading, branding or scheduling it. Reopen saved edits from **All projects**.
+
+For clips with speech, choose **Trim → Find and remove pauses**. The orange bands mark skipped sections on the original timeline. Press play to preview your cut. Restore individual pauses or choose **Restore all pauses** before exporting. This leaves the silent sample unchanged.
 
 Edits stay in memory until exported. For generated clips with burned subtitles, choose **Edit captions** to rebuild the preview from the original source. Keep the source and the hidden `.editor/` files with the job. Removing these files can prevent later caption replacement. Branded or imported videos can have text permanently embedded in the image. A new caption track goes over that image.
 
@@ -42,6 +44,7 @@ Local file transcription and scoring work offline after setup. A URL still conta
 | Framing | Best fit | What happens |
 | --- | --- | --- |
 | Smart | Interviews and talking heads | Tracks faces locally with YuNet and falls back to a blurred background when needed. |
+| Active speaker | Conversations with multiple visible faces | Uses YuNet facial landmarks, mouth motion and audio levels to switch the crop between speakers. |
 | Full picture | Wide shots, screen recordings and embedded subtitles | Keeps the entire image visible over a blurred background. |
 | Center crop | A subject that stays in the middle | Uses a fixed vertical crop without face detection. |
 

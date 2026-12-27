@@ -210,3 +210,20 @@ test('studio undo and redo, a new edit clears redo and only one save runs', asyn
   render().change({ start: 1 });
   assert.equal(render().result, null);
 });
+
+test('pause cuts are intersected with trim and retime the animation clock', () => {
+  const edit = studio.initialEdit(studio.sampleTrack);
+  edit.start = 1.5;
+  edit.cuts = [{ start: 1, end: 2 }, { start: 3, end: 4 }];
+  assert.equal(studio.exportLength(edit), 3);
+  assert.equal(studio.outputTime(edit, 3.8), 1);
+  const cue = { start: 3.3, end: 5, text: 'hello' };
+  edit.style = { ...edit.style, motion: 'fade' };
+  assert.equal(studio.captionMotion(edit, cue, 4).opacity, 0);
+  assert.equal(studio.captionMotion(edit, cue, 4.3).opacity, 1);
+  edit.style.motion = 'pop';
+  assert.equal(studio.captionMotion(edit, cue, 4).transform, 'scale(0.84)');
+  assert.equal(studio.captionMotion(edit, cue, 4.3).transform, 'scale(1)');
+  edit.cuts = [{ start: 0, end: 5.9 }];
+  assert.match(studio.validation(edit, 6), /half a second/);
+});

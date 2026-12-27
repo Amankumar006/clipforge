@@ -2,7 +2,9 @@ import { sampleVideo } from './api';
 import type { Clip } from './types';
 
 export type Cue = { start: number; end: number; text: string };
-export type Style = { size: number; bottom: number; color: 'white' | 'gold' | 'mint' };
+export type PauseCut = { start: number; end: number };
+export const motions = ['still', 'fade', 'pop'] as const;
+export type Style = { motion?: typeof motions[number]; size: number; bottom: number; color: 'white' | 'gold' | 'mint' };
 export type Track = {
   revision: string;
   duration: number;
@@ -12,7 +14,7 @@ export type Track = {
   cues: Cue[];
   style: Style;
 };
-export type Edit = Pick<Track, 'style' | 'clean' | 'revision' | 'cues'> & { start: number; end: number };
+export type Edit = Pick<Track, 'style' | 'clean' | 'revision' | 'cues'> & { start: number; end: number; cuts: PauseCut[] };
 
 export const sampleClip: Clip = {
   title: 'Solar eclipse', start: 0, end: 6, filename: 'eclipse.mp4', job_id: 'sample',
@@ -37,12 +39,13 @@ export function clock(seconds: number, precise = false) {
 
 export function initialEdit(track: Track): Edit {
   const { revision, style, clean, duration, needs_preview, cues } = track;
-  return { revision, style, clean, start: 0, end: roundTime(duration), cues: needs_preview ? [] : cues };
+  return { revision, style, clean, cuts: [], start: 0, end: roundTime(duration), cues: needs_preview ? [] : cues };
 }
 
 export function validation(edit: Edit, duration: number) {
   if (edit.start < 0 || edit.end > duration + 0.001 || edit.end - edit.start < 0.5 || edit.end - edit.start > 120)
     return 'Choose a trim range of 0.5 to 120 seconds.';
+  if (exportLength(edit) < 0.5) return 'Keep at least half a second after removing pauses.';
   let previous = 0;
   for (const [i, cue] of edit.cues.entries()) {
     if (!cue.text.trim()) return `Caption ${i + 1} needs text.`;
@@ -68,4 +71,34 @@ export function insertCue(rows: Cue[], time: number, end: number): Cue[] {
     result.splice(index < 0 ? rows.length : index, 0, { start: at, end: until, text: 'New caption' });
   }
   return result;
+}
+
+export function outputTime(edit: Edit, at: number) {
+  const time = clamp(at, edit.start, edit.end);
+  const removed = edit.cuts.reduce((sum, cut) =>
+    sum + Math.max(0, Math.min(time, cut.end) - Math.max(edit.start, cut.start)), 0);
+  return roundTime(time - edit.start - removed);
+}
+
+export const exportLength = (edit: Edit) => outputTime(edit, edit.end);
+
+// Evaluate motion on the output clock. Scrubbing, trimming and skipping a gap
+// should show the same animation phase as the encoded caption.
+export function captionMotion(edit: Edit, cue: Cue, at: number) {
+  const first = outputTime(edit, cue.start);
+  const length = outputTime(edit, cue.end) - first;
+  const elapsed = outputTime(edit, at) - first;
+  if (length < 0.01 || elapsed < 0 || elapsed >= length) return { opacity: 0 };
+  if (edit.style.motion === 'fade') {
+    const ramp = Math.min(0.14, length / 3);
+    return { opacity: Math.min(1, elapsed / ramp, (length - elapsed) / ramp) };
+  }
+  if (edit.style.motion === 'pop') {
+    const peak = Math.min(0.11, length / 3);
+    const settle = Math.min(0.19, 2 * length / 3);
+    const scale = elapsed < peak ? 0.84 + 0.21 * elapsed / peak :
+      1.05 - 0.05 * Math.min(1, (elapsed - peak) / (settle - peak));
+    return { transform: 'scale(' + scale + ')', transformOrigin: 'center bottom' };
+  }
+  return {};
 }

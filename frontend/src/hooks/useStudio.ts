@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cleanVideo, prepareTrack, readTrack, saveEdit } from '@/api';
+import { cleanVideo, prepareTrack, readTrack, saveEdit, scanPauses } from '@/api';
 import type { Clip } from '@/types';
 import { initialEdit, sampleClip, sampleTrack, validation, type Edit, type Track } from '@/studio';
 import { useLatestRequest } from './useLatestRequest';
@@ -15,6 +15,7 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
   const [result, setResult] = useState<Clip | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [retry, setRetry] = useState(0);
   const { begin } = useLatestRequest();
   const lock = useRef(false);
@@ -39,8 +40,9 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
     return () => { onGuard(false, false); window.removeEventListener('beforeunload', warn); };
   }, [busy, dirty, onGuard]);
 
-  const change = useCallback((patch: Partial<Edit>) => {
-    if (!edit || lock.current) return;
+  const record = useCallback((patch: Partial<Edit>) => {
+    if (!edit) return;
+    setNotice('');
     setHistory((rows) => [...rows.slice(-49), edit]);
     setFuture([]);
     setEdit({ ...edit, ...patch });
@@ -48,8 +50,13 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
     setResult(null);
   }, [edit]);
 
+  const change = useCallback((patch: Partial<Edit>) => {
+    if (!lock.current) record(patch);
+  }, [record]);
+
   function undo(redo = false) {
     if (!edit || lock.current) return;
+    setNotice('');
     const stack = redo ? future : history;
     if (!stack.length) return;
     (redo ? setHistory : setFuture)((rows) => [...rows, edit]);
@@ -60,19 +67,27 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
   }
 
   const issue = track && edit ? validation(edit, track.duration) : '';
-  async function run(action: 'prepare' | 'save') {
+  async function run(action: 'prepare' | 'save' | 'scan') {
     if (lock.current || !edit || issue) return;
     lock.current = true;
     const current = begin();
-    setBusy(action === 'prepare' ? 'Preparing clean video…' : 'Rendering MP4…');
+    setNotice('');
+    setBusy(action === 'scan' ? 'Checking audio…' : action === 'prepare' ? 'Preparing clean video…' : 'Rendering MP4…');
     setError('');
     try {
-      if (action === 'prepare') {
+      if (action === 'scan') {
+        const found = await scanPauses(clip);
+        if (!current()) return;
+        if (!sample && found.revision !== edit.revision) throw Error('The clip changed. Reopen it to scan.');
+        const cuts = found.cuts.filter(cut => cut.start >= edit.start && cut.end <= edit.end);
+        if (cuts.length) record({ cuts });
+        else setNotice('No internal pauses found in this selection.');
+      } else if (action === 'prepare') {
         const row = await prepareTrack(clip);
         if (!current()) return;
         if (row.revision !== edit.revision) throw Error("The video changed. Reopen it before editing.");
         setTrack(row);
-        setEdit({ ...initialEdit(row), start: edit.start, end: edit.end });
+        setEdit({ ...initialEdit(row), cuts: edit.cuts, start: edit.start, end: edit.end });
         setHistory([]);
         setFuture([]);
         setResult(null);
@@ -91,6 +106,6 @@ export function useStudio(clip: Clip, onSaved: () => void, onGuard: (blocked: bo
   }
 
   return { track, edit, change, dirty, undo, canUndo: !!history.length, canRedo: !!future.length,
-    result, busy, run, issue, error, retry: () => setRetry((n) => n + 1),
+    result, busy, run, issue, error, notice, retry: () => setRetry((n) => n + 1),
     source: track?.clean ? cleanVideo(clip, track.revision) : clip.file_url };
 }

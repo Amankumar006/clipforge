@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Captions, Palette, Plus, Scissors, Trash2 } from 'lucide-react';
-import { clock, colors, insertCue, roundTime, type Cue, type Edit, type Track } from '@/studio';
+import { clock, colors, exportLength, insertCue, motions, roundTime, type Cue, type Edit, type Track } from '@/studio';
 
 type Props = {
+  scan: () => void; notice: string;
   track: Track; edit: Edit; change: (patch: Partial<Edit>) => void;
   time: number; seek: (t: number) => void; prepare: () => void;
 };
@@ -20,7 +21,7 @@ function Seconds({ name, value, max, update }: {
     }} />;
 }
 
-export function Inspector({ track, edit, time, change, seek, prepare }: Props) {
+export function Inspector({ track, edit, time, change, seek, prepare, scan, notice }: Props) {
   const [tab, setTab] = useState('Captions');
   const { cues, style } = edit;
   const patch = (index: number, fields: Partial<Cue>) =>
@@ -49,7 +50,23 @@ export function Inspector({ track, edit, time, change, seek, prepare }: Props) {
               disabled={key === 'start' ? time > edit.end - 0.5 : time < edit.start + 0.5}>Use playhead</button>
           </div>)}
         <button className="cf-btn" onClick={() => change({ start: 0, end: roundTime(track.duration) })}>Reset trim</button>
-        <p>Only captions inside the selected range will be exported.</p>
+        <section className="pause-tool">
+          <div className="line-head"><h3>Remove pauses</h3>
+            {!!edit.cuts.length && <span>{(edit.end - edit.start - exportLength(edit)).toFixed(2)}s saved</span>}
+          </div>
+          <p>Skip quiet gaps of at least 0.7 seconds. Playback previews the cuts. The original stays intact.</p>
+          {!edit.cuts.length ?
+            <button className="cf-btn" onClick={scan}>Find and remove pauses</button> :
+            <button className="cf-btn" onClick={() => change({ cuts: [] })}>Restore all pauses</button>}
+          {notice && <p role="status">{notice}</p>}
+          {edit.cuts.map((cut, i) => <div className="pause-row" key={cut.start}>
+            <button className="jump" onClick={() => seek(cut.start - 0.6)}
+              disabled={cut.end <= edit.start || cut.start >= edit.end}
+              aria-label={'Review pause ' + (i + 1)}>{clock(cut.start, true)} · {(cut.end - cut.start).toFixed(2)}s</button>
+            <button aria-label={'Restore pause ' + (i + 1)}
+              onClick={() => change({ cuts: edit.cuts.filter((_, index) => index !== i) })}>Restore</button>
+          </div>)}
+        </section>
       </> : track.needs_preview ? <>
         <h3>Burned captions</h3>
         <p>Rebuild the picture from its source to replace the existing captions. This can take a moment.</p>
@@ -60,6 +77,10 @@ export function Inspector({ track, edit, time, change, seek, prepare }: Props) {
         <div className="swatches">{(Object.keys(colors) as (keyof typeof colors)[]).map((key) =>
           <button key={key} aria-pressed={style.color === key} onClick={() => change({ style: { ...style, color: key } })}>
             <i style={{ background: colors[key] }} />{key}</button>)}</div>
+        <h4 className="motion-title">Animation</h4>
+        <div className="swatches">{motions.map((motion) =>
+          <button key={motion} aria-pressed={(style.motion ?? 'still') === motion}
+            onClick={() => change({ style: { ...style, motion } })}>{motion}</button>)}</div>
         <label>Text size <b>{style.size}</b><input type="range" min="48" max="110" value={style.size}
           onChange={(e) => change({ style: { ...style, size: +e.target.value } })} /></label>
         <label>Distance from bottom <b>{style.bottom}%</b><input type="range" min="5" max="75" value={style.bottom}

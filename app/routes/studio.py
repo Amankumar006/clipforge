@@ -49,6 +49,11 @@ def router(settings: Settings) -> APIRouter:
                 raise HTTPException(404, "Preview unavailable")
             return FileResponse(path, media_type="video/mp4")
 
+    @routes.post("/{job}/{filename}/pauses")
+    def pauses(job: str, filename: str):
+        with studio_errors():
+            return studio.find_pauses(settings, studio.selected(settings, job, filename))
+
     @routes.post("/{job}/{filename}/export")
     def export(job: str, filename: str, edit: StudioEdit):
         with studio_errors():

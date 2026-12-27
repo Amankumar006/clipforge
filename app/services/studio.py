@@ -26,6 +26,13 @@ from app.services.library import (
     resolve_clip,
     stage_export,
 )
+from app.services.pauses import (
+    audio_levels,
+    cut_filters,
+    detect_pauses,
+    output_time,
+    selected_cuts,
+)
 from app.services.render import render_clips
 from app.utils.cache import CacheStore
 from app.utils.ffmpeg import encode_video, probe_duration, resolve_ffmpeg
@@ -124,9 +131,20 @@ def prepare(settings: Settings, clip: ReadyClip) -> dict:
         return describe(clip)
 
 
+def find_pauses(settings: Settings, clip: ReadyClip) -> dict:
+    length = duration(clip)
+    if not 0 < length <= 121:
+        raise ValueError("Scan a clip up to two minutes long")
+    levels = audio_levels(resolve_ffmpeg(preferred_path=settings.ffmpeg_path), clip.path, 0, length)
+    if identity(clip.path.stat()) != clip.identity:
+        raise ValueError("Clip changed during analysis")
+    return {"revision": revision(clip), "cuts": detect_pauses(levels)}
+
+
 def trimmed_cues(edit: StudioEdit, length: float) -> list[CaptionCue]:
     if not math.isfinite(length) or edit.end > length + 0.005 or not 0.5 <= edit.end - edit.start <= 120:
         raise ValueError("Select between 0.5 and 120 seconds inside the clip")
+    cuts = selected_cuts(edit, length)
     result = []
     previous = 0.0
     for row in edit.cues:
@@ -135,11 +153,23 @@ def trimmed_cues(edit: StudioEdit, length: float) -> list[CaptionCue]:
                 or row.end > length + 0.005):
             raise ValueError("Captions need text and ordered, non-overlapping times within the clip")
         previous = row.end
-        start = round(max(edit.start, row.start) - edit.start, 3)
-        end = round(min(edit.end, row.end) - edit.start, 3)
+        start = output_time(row.start, edit.start, cuts)
+        end = output_time(min(edit.end, row.end), edit.start, cuts)
         if end - start >= 0.01:
             result.append(CaptionCue(start=start, end=end, text=text))
     return result
+
+
+def motion_tags(row: CaptionCue, style: CaptionStyle) -> str:
+    ms = round((row.end - row.start) * 1000)
+    if style.motion == "fade":
+        fade = min(140, ms // 3)
+        return rf"{{\fad({fade},{fade})}}"
+    if style.motion == "pop":
+        peak, settle = min(110, ms // 3), min(190, ms * 2 // 3)
+        return (rf"{{\fscx84\fscy84\t(0,{peak},\fscx105\fscy105)"
+                rf"\t({peak},{settle},\fscx100\fscy100)}}")
+    return ""
 
 
 def subtitles(rows: list[CaptionCue], style: CaptionStyle, settings: Settings) -> str:
@@ -147,14 +177,17 @@ def subtitles(rows: list[CaptionCue], style: CaptionStyle, settings: Settings) -
                      caption_margin_v=round(1920 * style.bottom / 100))
     return ass_header(config, COLORS[style.color]) + "".join(
         f"Dialogue: 0,{format_ass_timestamp(row.start)},{format_ass_timestamp(row.end)},"
-        f"Default,,0,0,0,,{escape_ass_text(row.text)}\n" for row in rows
+        f"Default,,0,0,0,,{motion_tags(row, style)}{escape_ass_text(row.text)}\n" for row in rows
     )
 
 
 def export(settings: Settings, job: str, clip: ReadyClip, edit: StudioEdit) -> dict:
     if edit.revision != revision(clip):
         raise ValueError("The selected video changed. Reopen it before exporting.")
-    rows = trimmed_cues(edit, duration(clip))
+    original_length = duration(clip)
+    rows = trimmed_cues(edit, original_length)
+    cuts = selected_cuts(edit, original_length)
+    video_filter, audio_filter = cut_filters(edit.start, cuts)
     source = layer(clip) if edit.clean else clip.path
     if not source.is_file() or (edit.clean and clip.meta.get("sample")):
         raise ValueError("Clean preview unavailable. Reopen this clip.")
@@ -167,12 +200,13 @@ def export(settings: Settings, job: str, clip: ReadyClip, edit: StudioEdit) -> d
         raise ValueError("Invalid job folder")
     name = f"edit_{uuid.uuid4().hex[:12]}.mp4"
     target = folder / name
-    length = round(edit.end - edit.start, 3)
+    length = output_time(edit.end, edit.start, cuts)
     start = round((number(clip.meta.get("start")) or 0) + edit.start, 3)
     title = (clip.meta.get("title") or clip.path.stem).removesuffix(" · Edit") + " · Edit"
     item = dict(title=title, job_id=job, filename=name, start=start, end=round(start + length, 3),
                 score=0, reason="", file_url=clip_url(settings, job, name))
     meta = dict(**item, parent=clip.path.name, origin=name, studio_style=edit.style.model_dump(),
+                source_cuts=[cut.model_dump() for cut in cuts],
                 studio_cues=[row.model_dump() for row in rows],
                 transcript=" ".join(row.text for row in rows),
                 opening=" ".join(row.text for row in rows if row.start < 3))
@@ -180,9 +214,11 @@ def export(settings: Settings, job: str, clip: ReadyClip, edit: StudioEdit) -> d
     try:
         with stage_export(target, meta) as staged:
             cmd = [binary, "-y", "-v", "error", "-ss", str(edit.start), "-i", str(source)]
-            geometry = ("scale=1080:1920:force_original_aspect_ratio=decrease,"
+            geometry = video_filter + ("scale=1080:1920:force_original_aspect_ratio=decrease,"
                         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1")
             opts = ["-t", str(length), "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac"]
+            if audio_filter:
+                opts.extend(["-af", audio_filter, "-fps_mode:v", "cfr"])
             if rows:
                 # Preserve a private clean track in the same FFmpeg pass for later edits.
                 (staged.parent / "track.ass").write_text(subtitles(rows, edit.style, settings), encoding="utf-8")

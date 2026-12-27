@@ -272,3 +272,12 @@
   .source-switch button { font-size:13px; padding-inline:4px }
   .project-fields input[type=url], .project-fields details :is(input,textarea) { font-size:16px }
 }
+
+.motion-title { font-size:13px; margin:20px 0 9px }
+.pause-tool { margin-top:22px; padding-top:18px; border-top:1px solid var(--line) }
+.pause-row { display:flex; justify-content:space-between; align-items:center; margin-top:10px;
+  font-size:12px; font-variant-numeric:tabular-nums; gap:6px }
+.pause-row button { padding:7px 0 }
+.pause-row button:last-child { color:var(--accent) }
+.pause-mark { position:absolute; top:19px; bottom:0; pointer-events:none;
+  border-inline:1px solid #ffbf75; background:repeating-linear-gradient(115deg,#3d271bc9 0 4px,#a86734cf 4px 7px) }

@@ -84,6 +84,7 @@ export function NewProject({ close, onStarted, safeToLeave }: Props) {
             <select value={framing ?? ''} onChange={(e) => setFraming(e.target.value as Framing)}>
               {!framing && <option value="">Server default</option>}
               <option value="smart">Smart · Face tracking</option>
+              <option value="speaker">Active speaker</option>
               <option value="full">Full picture · Blur</option>
               <option value="center">Center crop</option>
             </select>
@@ -91,6 +92,10 @@ export function NewProject({ close, onStarted, safeToLeave }: Props) {
           <label><input type="checkbox" checked={captions ?? false} onChange={(e) => setCaptions(e.target.checked)} />
             Burn in captions {captions === undefined && '(server default)'}</label>
         </div>
+        {framing === 'speaker' && <p className="processor-note">
+          For interviews with multiple faces. ClipForge uses mouth movement and audio levels to estimate who is speaking.
+          It keeps the current face during quiet passages.
+        </p>}
         <details>
           <summary>Names and caption corrections</summary>
           <label>Names, separated by commas<input value={names} onChange={(e) => setNames(e.target.value)} /></label>

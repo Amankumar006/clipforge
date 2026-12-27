@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { clamp } from '@/studio';
+import { clamp, type PauseCut } from '@/studio';
 
-export function useTransport(start: number, end: number, src: string) {
+export function useTransport(start: number, end: number, src: string, cuts: PauseCut[]) {
   const video = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -41,6 +41,8 @@ export function useTransport(start: number, end: number, src: string) {
     let frame: number;
     function tick() {
       if (!el) return;
+      const skip = cuts.find((cut) => el.currentTime >= cut.start && el.currentTime < cut.end);
+      if (skip && !el.seeking) el.currentTime = Math.min(end, skip.end);
       if (el.currentTime >= end) {
         el.pause();
         el.currentTime = end;
@@ -52,7 +54,7 @@ export function useTransport(start: number, end: number, src: string) {
     }
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, start, end, src]);
+  }, [playing, start, end, src, cuts]);
 
   return { ready, time, seek, toggle, muted, playing, failed, video, toggleMute: () => setMuted(!muted),
     props: {

@@ -11,7 +11,7 @@ JobStatus = Literal["queued", "processing", "completed", "failed"]
 
 
 class JobOptions(BaseModel):
-    framing: Literal["smart", "center", "full"] | None = None
+    framing: Literal["smart", "speaker", "center", "full"] | None = None
     captions: bool | None = None
     prompt_names: list[str] | None = None
     caption_corrections: dict[str, str] | None = None
@@ -496,13 +496,20 @@ class CaptionCue(BaseModel):
     text: str = Field(min_length=1, max_length=240)
 
 
+class Pause(BaseModel):
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+
+
 class CaptionStyle(BaseModel):
+    motion: Literal["still", "fade", "pop"] = "still"
     size: int = Field(default=80, ge=48, le=110)
     bottom: int = Field(default=19, ge=5, le=75)
     color: Literal["white", "gold", "mint"] = "white"
 
 
 class StudioEdit(BaseModel):
+    cuts: list[Pause] = Field(default_factory=list, max_length=180)
     revision: str = Field(min_length=1, max_length=64)
     start: float = Field(ge=0, allow_inf_nan=False)
     end: float = Field(gt=0, allow_inf_nan=False)

@@ -87,11 +87,12 @@ def render_clips(
             filter_spec = blur_branch_filter("0:v", "base" if ass_name else "v")
             if ass_name:
                 filter_spec += f";[base]ass={ass_name}[v]"
-        elif mode == "smart":
+        elif mode in {"smart", "speaker"}:
             if on_stage is not None:
                 on_stage(f"Analyzing framing for clip {idx}/{total}")
             t_analyze = time.perf_counter()
-            plan = analyze_clip_framing(abs_source, clip_start, clip_end, settings, ffmpeg_bin)
+            plan = analyze_clip_framing(abs_source, clip_start, clip_end, settings, ffmpeg_bin,
+                                        follow_speaker=mode == "speaker")
             analyze_s = time.perf_counter() - t_analyze
             plan_summary = plan.summary()
             filter_spec, is_complex = build_framing_filter(plan, ass_filename=ass_name)

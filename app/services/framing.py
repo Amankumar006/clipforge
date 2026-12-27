@@ -11,6 +11,8 @@ import cv2
 import numpy as np
 
 from app.config import Settings
+from app.services.pauses import audio_levels
+from app.services.speaker import SpeakerTracker
 from app.utils.ffmpeg import _read_tail, ffmpeg_lock, probe_video_dimensions
 
 SAMPLE_TIMEOUT = 120.0
@@ -186,6 +188,7 @@ def _sample_and_detect(
     sample_fps: float,
     model_path: Path,
     ffmpeg_bin: str,
+    speaker: SpeakerTracker | None = None,
 ) -> list[FrameSample]:
     detect_w = _even_dim(min(DETECT_WIDTH, src_w), src_w)
     detect_h = _even_dim(detect_w * (src_h / src_w), src_h)
@@ -261,6 +264,18 @@ def _sample_and_detect(
                 cx_norm, conf, y_norm, h_norm, area_norm, clipped = _pick_main_face(
                     detections, detect_w, detect_h, prev_cx_norm
                 )
+                if speaker is not None:
+                    if cut:
+                        speaker.reset()
+                    selected, switched = speaker.choose(
+                        frame, detections, idx / sample_fps, cx_norm * detect_w if cx_norm is not None else None
+                    )
+                    if selected is not detections:
+                        cx_norm, conf, y_norm, h_norm, area_norm, clipped = _pick_main_face(
+                            selected, detect_w, detect_h, None
+                        )
+                    # Cut to a new speaker instead of slowly panning across the gap.
+                    cut = cut or switched
                 # Catch camera cuts on matching backgrounds (e.g., close-up -> wide blue-sky shot).
                 if (
                     not cut
@@ -392,7 +407,7 @@ def simplify_keyframes(
     return kept
 
 
-def _split_unreliable_subshots(group: list[FrameSample]) -> list[tuple[bool, list[FrameSample]]]:
+def _split_unreliable_subshots(group: list[FrameSample], min_frames: int = MIN_SUBSHOT_BLUR_FRAMES) -> list[tuple[bool, list[FrameSample]]]:
     """Within a shot, split out sustained (>=1s) no-face or edge-clipped runs into blur fallback."""
     n = len(group)
     is_bad = [not s.reliable_for_crop for s in group]
@@ -406,7 +421,7 @@ def _split_unreliable_subshots(group: list[FrameSample]) -> list[tuple[bool, lis
         j = i
         while j < n and is_bad[j]:
             j += 1
-        if (j - i) >= MIN_SUBSHOT_BLUR_FRAMES or any(group[k].edge_clipped for k in range(i, j)):
+        if (j - i) >= min_frames or any(group[k].edge_clipped for k in range(i, j)):
             for k in range(i, j):
                 blur_mask[k] = True
         i = j
@@ -480,7 +495,7 @@ def plan_shots_from_samples(
             _append_blur_shot(shots, group_start, group_end)
             continue
 
-        subshots = _split_unreliable_subshots(group)
+        subshots = _split_unreliable_subshots(group, max(2, round(sample_fps)))
         for sub_idx, (force_blur, sub_group) in enumerate(subshots):
             sub_start = group_start if sub_idx == 0 else max(group_start, sub_group[0].time_s - half_step)
             sub_end = group_end if sub_idx == len(subshots) - 1 else min(group_end, sub_group[-1].time_s + half_step)
@@ -524,6 +539,7 @@ def analyze_clip_framing(
     clip_end: float,
     settings: Settings,
     ffmpeg_bin: str,
+    *, follow_speaker: bool = False,
 ) -> FramingPlan:
     duration = max(0.01, clip_end - clip_start)
     src_w, src_h = probe_video_dimensions(source_path, timeout=settings.ffprobe_timeout_seconds)
@@ -545,17 +561,25 @@ def analyze_clip_framing(
     if not settings.face_model_path.is_file():
         raise RuntimeError(f"Face detection model not found: {settings.face_model_path}")
 
+    fps = settings.face_sample_fps
+    tracker = None
+    if follow_speaker:
+        levels = audio_levels(ffmpeg_bin, source_path, clip_start, duration)
+        if levels.size:
+            fps = max(6.0, fps)
+            tracker = SpeakerTracker(levels, fps)
     samples = _sample_and_detect(
         source_path,
         clip_start,
         duration,
         src_w,
         src_h,
-        settings.face_sample_fps,
+        fps,
         settings.face_model_path,
         ffmpeg_bin,
+        tracker,
     )
-    return plan_shots_from_samples(samples, src_w, src_h, duration, settings.face_sample_fps)
+    return plan_shots_from_samples(samples, src_w, src_h, duration, fps)
 
 
 def _balanced_if_tree(segments: list[tuple[float, str]], default_expr: str) -> str:

@@ -14,7 +14,7 @@ ClipForge runs as a local, single-user studio inside one repository:
 | --- | --- | --- |
 | Backend API | `app/main.py`, `app/application.py`, `app/routes/` | FastAPI server (jobs, file serving, saved-job library, YouTube OAuth & resumable uploads) |
 | Pipeline | `app/pipeline.py` | Sequential pipeline: file import or download → audio split → local or Groq Whisper → clip selection → FFmpeg render |
-| Face Model | `app/assets/face_detection_yunet_2023mar.onnx` | Local YuNet ONNX model used for 2 FPS smart 9:16 face-tracking crops |
+| Face Model | `app/assets/face_detection_yunet_2023mar.onnx` | Local YuNet ONNX model used for Smart and Active speaker crops |
 | Frontend UI | `frontend/` | Vite + React + TypeScript UI for generating, previewing, downloading, and scheduling Shorts |
 | Local State | `cache/`, `jobs/`, `.secrets/` | Cached downloads/transcripts, rendered MP4 clips, and `0600` OAuth credentials/tokens (all gitignored) |
 
@@ -397,6 +397,9 @@ Each profile entry lets you customize:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET` | `/studio/{job}/{filename}` | Read clip revision, duration, caption cues and style |
+| `POST` | `/studio/{job}/{filename}/pauses` | Scan audio and return the clip revision and proposed `cuts` in source seconds |
+| `POST` | `/studio/{job}/{filename}/export` | Render a copy using the revision, trim range, cues and optional cuts, style and clean track |
 | `GET` | `/jobs/defaults/config` | Server caption and framing defaults |
 | `GET` | `/jobs` | Recent clip jobs, including active and interrupted jobs |
 | `GET` | `/processing` | Check local model and Groq key availability without exposing credentials |
@@ -428,13 +431,21 @@ Each profile entry lets you customize:
 
 ### Framing and recovery
 
-Select **Smart** for face tracking or **Center crop** for a fixed crop. Select **Full picture** to retain the entire image over a blurred background. Disable generated captions if subtitles are already visible. The API accepts `smart`, `center` and `full`. For new clips, Cinema Frame uses the original download and final cut, then reapplies generated captions. This replaces earlier graphic overlays. For legacy files without source references it uses the selected video, so a previous crop cannot be recovered.
+Select **Smart** for face tracking or **Center crop** for a fixed crop. Select **Full picture** to retain the entire image over a blurred background. Disable generated captions if subtitles are already visible. The API accepts `smart`, `speaker`, `center` and `full`. For new clips, Cinema Frame uses the original download and final cut, then reapplies generated captions. This replaces earlier graphic overlays. For legacy files without source references it uses the selected video, so a previous crop cannot be recovered.
 
 Selection targets 20–60 seconds. Sentence alignment may produce clips of 5–90 seconds. The final trim moves at most two seconds, stays inside that range and respects the source end.
 
 Use one backend process. Clip and branding histories retain active jobs and the last 100 terminal records per queue. Restart marks interrupted work as failed. Check **Recent activity** after reloading. Reconnect after a polling outage to refresh progress without starting a new job.
 
 If the server cannot confirm the final upload, check the channel in YouTube Studio before starting another upload. Retrying that entry is disabled to prevent duplicates. Failed local reservations count toward spacing limits. Schedule guidance flags partial remote history when the channel has more than 25 uploads.
+
+### Speaker tracking, pauses and caption animation
+
+Choose **New project → Framing → Active speaker** for a wide interview. The local YuNet model samples faces at six frames per second. ClipForge compares mouth movement with surrounding skin movement during audible passages. It waits for sustained activity and cuts to the other face when the evidence is clear. The tracker uses short-lived positions and image patches in memory. No face profiles are saved. Side views, overlapping voices, background sound and off-camera speech can lead to incorrect choices. Already vertical footage bypasses this analysis.
+
+Under **Trim**, **Find and remove pauses** scans the first audio track in 10 ms blocks. Gaps of at least 700 ms below −40 dBFS between audible sections keep 150 ms on each side. No audio or a completely quiet track produces no cuts. Review quiet speech and intentional pauses before exporting. The timeline retains original timestamps and shows the new duration. Restore one pause or all of them, or undo the scan. Export shifts video, audio and editable captions together. The original remains in the library. Open it to recover removed material after saving.
+
+For the API, send `cuts` as ordered, non-overlapping objects with `start` and `end` in seconds on the original clip. Use the matching revision and keep at least 0.5 seconds. The editor clips these intervals to the trim range. Set `style.motion` to `still` (default), `fade` or `pop` for all editable captions. Use **Edit captions** first if the source has generated subtitles.
 
 ### Per-Video Whisper Prompt & Caption Corrections
 

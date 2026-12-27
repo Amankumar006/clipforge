@@ -4,6 +4,8 @@
 
 First public source release candidate for macOS and Linux.
 
+- Follow the active speaker in wide interviews with local face and mouth tracking.
+- Preview and restore automatic pause cuts. Add fade or pop animations to editable captions.
 - Import local MP4 and MOV files, transcribe on CPU with optional Whisper and inspect the score for each detected highlight.
 - Edit clips in the responsive studio with a searchable library, filmstrip, trim controls, timed captions and undo.
 - Export a separate MP4 and review it before downloading, branding or scheduling. A local sample needs no account.

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Captions, Film, Scissors } from 'lucide-react';
-import { clock, type Edit } from '@/studio';
+import { clock, exportLength, type Edit } from '@/studio';
 
 function Filmstrip({ src, duration }: { src: string; duration: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -41,7 +41,7 @@ export function Timeline({ edit, duration, src, time, seek, change }: Props) {
   const pct = (v: number) => (100 * v / duration) + '%';
   return <section className="timeline" aria-label="Clip timeline">
     <div className="line-head"><h3><Scissors /> Timeline</h3>
-      <span>{clock(edit.end - edit.start, true)} selected</span></div>
+      <span>{clock(exportLength(edit), true)} {edit.cuts.length ? 'after cuts' : 'selected'}</span></div>
     <div className="tracks">
       <div className="track-icons"><Film /><Captions /></div>
       <div className="track-body">
@@ -53,6 +53,8 @@ export function Timeline({ edit, duration, src, time, seek, change }: Props) {
             className={time >= row.start && time < row.end ? 'current' : ''}
             style={{ left: pct(row.start), width: pct(Math.max(0, row.end - row.start)) }}
             title={row.text}>{row.text}</button>)}</div>
+        {edit.cuts.map((cut) => <div key={cut.start} className="pause-mark"
+          style={{ left: pct(cut.start), width: pct(cut.end - cut.start) }} />)}
         <div className="shade left" style={{ width: pct(edit.start) }} />
         <div className="shade right" style={{ width: pct(duration - edit.end) }} />
         <input className="scrub" type="range" aria-label="Seek clip" min="0" max={duration} step="0.001"
