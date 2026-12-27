@@ -11,15 +11,17 @@ from app.services.render import render_clips
 from app.utils.ffmpeg import resolve_ffmpeg
 
 
-def make_source(binary: str, target: Path):
+def make_source(binary: str, target: Path, *, portrait: bool = False):
     scene = Path(__file__).with_name("sky.mjs")
     with subprocess.Popen(["node", scene], stdout=subprocess.PIPE) as frames:
         try:
             subprocess.run([
                 binary, "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
                 "-video_size", "960x540", "-framerate", "24", "-i", "pipe:0",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", target,
-            ], stdin=frames.stdout, check=True)
+                *(["-vf", "crop=304:540,scale=360:640,setsar=1"] if portrait else []),
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "24" if portrait else "16",
+                "-movflags", "+faststart", target,
+            ], stdin=frames.stdout, check=True, timeout=120)
         finally:
             frames.stdout.close()
         if frames.wait():

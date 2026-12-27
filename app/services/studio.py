@@ -1,0 +1,191 @@
+"""Local non-destructive edits of ready exports and the generated sample."""
+from __future__ import annotations
+
+import hashlib
+import math
+import os
+import tempfile
+import threading
+import uuid
+from dataclasses import replace
+from pathlib import Path
+
+from app.config import Settings
+from app.models import CaptionCue, CaptionStyle, RankedClip, StudioEdit
+from app.services.captions import ass_header, escape_ass_text, format_ass_timestamp, parse_ass_lines
+from app.services.library import ReadyClip, clip_url, identity, number, resolve_clip, stage_export
+from app.services.render import render_clips
+from app.utils.cache import CacheStore
+from app.utils.ffmpeg import encode_video, probe_duration, resolve_ffmpeg
+from examples.demo import make_source
+
+COLORS = {"white": "FFFFFF", "gold": "60DAFF", "mint": "C6FF86"}  # ASS uses BGR
+_preview_lock = threading.Lock()
+
+
+def sample(settings: Settings) -> ReadyClip:
+    path = settings.cache_dir / ".studio" / "eclipse.mp4"
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Invalid sample folder")
+    with _preview_lock:
+        if not path.is_file():
+            path.parent.mkdir(exist_ok=True, parents=True)
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                target = Path(tmp) / path.name
+                make_source(resolve_ffmpeg(preferred_path=settings.ffmpeg_path), target, portrait=True)
+                os.replace(target, path)
+    return ReadyClip(path, {"title": "Solar eclipse", "start": 0, "sample": True}, identity(path.stat()))
+
+
+def selected(settings: Settings, job: str, filename: str) -> ReadyClip:
+    if (job, filename) == ("sample", "eclipse.mp4"):
+        return sample(settings)
+    return resolve_clip(settings, job, filename)
+
+
+def revision(clip: ReadyClip) -> str:
+    return hashlib.sha256(str(clip.identity).encode()).hexdigest()[:24]
+
+
+def layer(clip: ReadyClip) -> Path:
+    folder = clip.path.parent / ".editor"
+    path = folder / f"{revision(clip)}.mp4"
+    if folder.is_symlink() or path.is_symlink():
+        raise ValueError("Invalid preview path")
+    return path
+
+
+def duration(clip: ReadyClip) -> float:
+    return number(clip.meta.get("duration")) or probe_duration(clip.path)
+
+
+def original_captions(clip: ReadyClip) -> Path | None:
+    meta = clip.meta
+    if meta.get("parent") or not meta.get("source_identity") or not meta.get("captions"):
+        return None
+    path = clip.path.with_suffix(".ass")
+    if path.name != meta["captions"] or path.is_symlink() or not path.is_file():
+        return None
+    return path
+
+
+def describe(clip: ReadyClip) -> dict:
+    sidecar = original_captions(clip)
+    clean = layer(clip).is_file()
+    cues = []
+    if sidecar:
+        cues = [dict(start=a, end=b, text=text) for a, b, text in parse_ass_lines(sidecar)]
+    elif clean:
+        cues = clip.meta.get("studio_cues", [])
+    return dict(
+        revision=revision(clip), duration=duration(clip), cues=cues, clean=clean,
+        needs_preview=bool(sidecar and not clean),
+        flattened=not clean and not sidecar and bool(
+            clip.meta.get("parent") or clip.meta.get("captions") or not clip.meta.get("identity")
+        ),
+        style=clip.meta.get("studio_style", CaptionStyle().model_dump()),
+    )
+
+
+def prepare(settings: Settings, clip: ReadyClip) -> dict:
+    """Reconstruct the original framing without burned captions, once per file."""
+    target = layer(clip)
+    with _preview_lock:
+        if target.is_file():
+            return describe(clip)
+        if not original_captions(clip):
+            raise ValueError("No editable caption track")
+        meta = clip.meta
+        video_id = meta.get("video_id")
+        source = (CacheStore(settings).source_path(video_id) if video_id
+                  else clip.path.parent / "source/input.mp4")
+        if not source.is_file() or list(identity(source.stat())) != meta["source_identity"]:
+            raise ValueError("Original video missing or changed. You can still trim the existing MP4.")
+        target.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+            pick = RankedClip(0, "Clean preview", meta["start"], meta["end"], 0, "")
+            render_clips(source, [pick], Path(temp), "preview", settings,
+                         framing=meta["framing"], captions_enabled=False)
+            if list(identity(source.stat())) != meta["source_identity"]:
+                raise ValueError("Original video changed while preparing the preview")
+            os.replace(Path(temp) / "clip1.mp4", target)
+        return describe(clip)
+
+
+def trimmed_cues(edit: StudioEdit, length: float) -> list[CaptionCue]:
+    if not math.isfinite(length) or edit.end > length + 0.005 or not 0.5 <= edit.end - edit.start <= 120:
+        raise ValueError("Select between 0.5 and 120 seconds inside the clip")
+    result = []
+    previous = 0.0
+    for row in edit.cues:
+        text = " ".join(row.text.split())
+        if (not text or "\x00" in text or row.start < previous or row.end <= row.start
+                or row.end > length + 0.005):
+            raise ValueError("Captions need text and ordered, non-overlapping times within the clip")
+        previous = row.end
+        start = round(max(edit.start, row.start) - edit.start, 3)
+        end = round(min(edit.end, row.end) - edit.start, 3)
+        if end - start >= 0.01:
+            result.append(CaptionCue(start=start, end=end, text=text))
+    return result
+
+
+def subtitles(rows: list[CaptionCue], style: CaptionStyle, settings: Settings) -> str:
+    config = replace(settings, caption_font_size=style.size,
+                     caption_margin_v=round(1920 * style.bottom / 100))
+    return ass_header(config, COLORS[style.color]) + "".join(
+        f"Dialogue: 0,{format_ass_timestamp(row.start)},{format_ass_timestamp(row.end)},"
+        f"Default,,0,0,0,,{escape_ass_text(row.text)}\n" for row in rows
+    )
+
+
+def export(settings: Settings, job: str, clip: ReadyClip, edit: StudioEdit) -> dict:
+    if edit.revision != revision(clip):
+        raise ValueError("The selected video changed. Reopen it before exporting.")
+    rows = trimmed_cues(edit, duration(clip))
+    source = layer(clip) if edit.clean else clip.path
+    if not source.is_file() or (edit.clean and clip.meta.get("sample")):
+        raise ValueError("Clean preview unavailable. Reopen this clip.")
+    if edit.cues and not edit.clean and (original_captions(clip) or layer(clip).is_file()):
+        raise ValueError("Prepare the clean preview before replacing burned captions")
+    binary = resolve_ffmpeg(preferred_path=settings.ffmpeg_path, require_libass=bool(rows))
+    job = "studio-samples" if clip.meta.get("sample") else job
+    folder = settings.jobs_dir.resolve() / job
+    if folder.is_symlink():
+        raise ValueError("Invalid job folder")
+    name = f"edit_{uuid.uuid4().hex[:12]}.mp4"
+    target = folder / name
+    length = round(edit.end - edit.start, 3)
+    start = round((number(clip.meta.get("start")) or 0) + edit.start, 3)
+    title = (clip.meta.get("title") or clip.path.stem).removesuffix(" · Edit") + " · Edit"
+    item = dict(title=title, job_id=job, filename=name, start=start, end=round(start + length, 3),
+                score=0, reason="", file_url=clip_url(settings, job, name))
+    meta = dict(**item, parent=clip.path.name, origin=name, studio_style=edit.style.model_dump(),
+                studio_cues=[row.model_dump() for row in rows],
+                transcript=" ".join(row.text for row in rows),
+                opening=" ".join(row.text for row in rows if row.start < 3))
+    clean_target = None
+    try:
+        with stage_export(target, meta) as staged:
+            cmd = [binary, "-y", "-v", "error", "-ss", str(edit.start), "-i", str(source)]
+            geometry = ("scale=1080:1920:force_original_aspect_ratio=decrease,"
+                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2,setsar=1")
+            opts = ["-t", str(length), "-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac"]
+            if rows:
+                # Preserve a private clean track in the same FFmpeg pass for later edits.
+                (staged.parent / "track.ass").write_text(subtitles(rows, edit.style, settings), encoding="utf-8")
+                cmd.extend([*opts, "-vf", geometry, "-c:v", "libx264", "-preset", "veryfast",
+                            "-pix_fmt", "yuv420p", "-crf", "18", "clean.mp4"])
+                geometry += ",ass=track.ass"
+            encode_video([*cmd, *opts, "-vf", geometry], staged, settings, cwd=staged.parent)
+            if identity(clip.path.stat()) != clip.identity:
+                raise ValueError("Video changed during export")
+            if rows:
+                clean_target = layer(ReadyClip(target, {}, identity(staged.stat())))
+                clean_target.parent.mkdir(exist_ok=True)
+                os.replace(staged.parent / "clean.mp4", clean_target)
+    except BaseException:
+        if clean_target:
+            clean_target.unlink(missing_ok=True)
+        raise
+    return {**item, "size_bytes": target.stat().st_size}

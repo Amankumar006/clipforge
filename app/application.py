@@ -14,6 +14,7 @@ from app.jobs import JobQueue, JobStore
 from app.pipeline import run_pipeline
 from app.routes import branding as branding_routes
 from app.routes import jobs as job_routes
+from app.routes import studio as studio_routes
 from app.routes import youtube as youtube_routes
 from app.services.branding import BrandingError, BrandingService
 from app.services.youtube import YouTubeError, YouTubeService
@@ -68,5 +69,6 @@ def create_app(settings: Settings) -> FastAPI:
     app.add_exception_handler(YouTubeError, invalid_request)
     app.include_router(job_routes.router(settings, store, job_queue, groq))
     app.include_router(branding_routes.router(settings, branding))
+    app.include_router(studio_routes.router(settings))
     app.include_router(youtube_routes.router(settings, youtube))
     return app

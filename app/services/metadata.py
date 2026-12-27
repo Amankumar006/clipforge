@@ -23,6 +23,7 @@ from app.models import (
     ClipMetadataResponse,
     TitleCandidateOutput,
 )
+from app.services.captions import parse_ass_lines
 from app.services.library import resolve_clip
 from app.utils.cache import merge_json, read_json
 from app.utils.groq_client import GroqAPIError, GroqClient
@@ -42,10 +43,6 @@ TOP_TITLE_CHOICES = 3
 OPENING_WINDOW_SECONDS = 3.0
 MAX_TRANSCRIPT_CHARS = 2400
 
-ASS_DIALOGUE_RE = re.compile(
-    r"^Dialogue:\s*\d+,(\d+:\d+:\d+(?:\.\d+)?),(\d+:\d+:\d+(?:\.\d+)?),[^,]*,[^,]*,\d+,\d+,\d+,[^,]*,(.*)$"
-)
-ASS_OVERRIDE_RE = re.compile(r"\{[^}]*\}")
 HASHTAG_RE = re.compile(r"#([^#\s,.;:!?，。！？]+)")
 CAP_WORD_RE = re.compile(r"\b[A-Z][A-Za-z0-9'-]{2,}\b")
 NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
@@ -188,36 +185,8 @@ def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _parse_ass_time(ts: str) -> float:
-    parts = ts.split(":")
-    if len(parts) != 3:
-        return 0.0
-    hours, minutes, secs = int(parts[0]), int(parts[1]), float(parts[2])
-    return hours * 3600.0 + minutes * 60.0 + secs
-
-
 def _clean_line(text: str) -> str:
     return " ".join(text.split()).strip()
-
-
-def _parse_ass_lines(ass_path: Path) -> list[tuple[float, float, str]]:
-    rows: list[tuple[float, float, str]] = []
-    try:
-        content = ass_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return rows
-    for raw in content.splitlines():
-        match = ASS_DIALOGUE_RE.match(raw)
-        if not match:
-            continue
-        start_s = _parse_ass_time(match.group(1))
-        end_s = _parse_ass_time(match.group(2))
-        text = match.group(3).replace(r"\N", " ").replace(r"\n", " ").replace(r"\h", " ")
-        text = ASS_OVERRIDE_RE.sub("", text)
-        text = _clean_line(text)
-        if text:
-            rows.append((start_s, end_s, text))
-    return rows
 
 
 def extract_clip_transcript(
@@ -233,7 +202,7 @@ def extract_clip_transcript(
     warnings: list[str] = []
 
     if ass_path.is_file():
-        lines = _parse_ass_lines(ass_path)
+        lines = parse_ass_lines(ass_path)
         if lines:
             opening_parts = [text for start_s, _, text in lines if start_s < OPENING_WINDOW_SECONDS]
             full_text = _clean_line(" ".join(text for _, _, text in lines))

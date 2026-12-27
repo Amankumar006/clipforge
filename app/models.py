@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 JobStatus = Literal["queued", "processing", "completed", "failed"]
 
@@ -480,3 +480,24 @@ class JobRecord:
         if self.error is not None:
             data["error"] = self.error
         return data
+
+
+class CaptionCue(BaseModel):
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+    text: str = Field(min_length=1, max_length=240)
+
+
+class CaptionStyle(BaseModel):
+    size: int = Field(default=80, ge=48, le=110)
+    bottom: int = Field(default=19, ge=5, le=75)
+    color: Literal["white", "gold", "mint"] = "white"
+
+
+class StudioEdit(BaseModel):
+    revision: str = Field(min_length=1, max_length=64)
+    start: float = Field(ge=0, allow_inf_nan=False)
+    end: float = Field(gt=0, allow_inf_nan=False)
+    cues: list[CaptionCue] = Field(max_length=500)
+    style: CaptionStyle = Field(default_factory=CaptionStyle)
+    clean: bool = False

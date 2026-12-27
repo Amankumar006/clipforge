@@ -208,6 +208,28 @@ def group_words_into_lines(
     return lines
 
 
+def ass_header(settings: Settings, color: str = "FFFFFF") -> str:
+    return (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1080\n"
+        "PlayResY: 1920\n"
+        "WrapStyle: 0\n"
+        "ScaledBorderAndShadow: yes\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,{settings.caption_font},{settings.caption_font_size},"
+        f"&H00{color},&H0000FFFF,&H00000000,&H80000000,"
+        f"-1,0,0,0,100,100,0,0,1,{settings.caption_outline},2,2,80,80,{settings.caption_margin_v},1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+
 def generate_ass_file(
     words: list[Word],
     clip_start: float,
@@ -226,25 +248,7 @@ def generate_ass_file(
     if not lines:
         return None
 
-    header = (
-        "[Script Info]\n"
-        "ScriptType: v4.00+\n"
-        "PlayResX: 1080\n"
-        "PlayResY: 1920\n"
-        "WrapStyle: 0\n"
-        "ScaledBorderAndShadow: yes\n"
-        "\n"
-        "[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
-        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
-        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Default,{settings.caption_font},{settings.caption_font_size},"
-        "&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,"
-        f"-1,0,0,0,100,100,0,0,1,{settings.caption_outline},2,2,80,80,{settings.caption_margin_v},1\n"
-        "\n"
-        "[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-    )
+    header = ass_header(settings)
 
     dialogue_lines: list[str] = []
     for idx, line_words in enumerate(lines):
@@ -267,3 +271,37 @@ def generate_ass_file(
     tmp.write_text(header + "\n".join(dialogue_lines) + "\n", encoding="utf-8")
     os.replace(tmp, output_path)
     return output_path
+
+
+ASS_DIALOGUE_RE = re.compile(
+    r"^Dialogue:\s*\d+,(\d+:\d+:\d+(?:\.\d+)?),(\d+:\d+:\d+(?:\.\d+)?),[^,]*,[^,]*,\d+,\d+,\d+,[^,]*,(.*)$"
+)
+ASS_OVERRIDE_RE = re.compile(r"\{[^}]*\}")
+
+
+def _parse_ass_time(ts: str) -> float:
+    parts = ts.split(":")
+    if len(parts) != 3:
+        return 0.0
+    hours, minutes, secs = int(parts[0]), int(parts[1]), float(parts[2])
+    return hours * 3600.0 + minutes * 60.0 + secs
+
+
+def parse_ass_lines(ass_path: Path) -> list[tuple[float, float, str]]:
+    rows: list[tuple[float, float, str]] = []
+    try:
+        content = ass_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return rows
+    for raw in content.splitlines():
+        match = ASS_DIALOGUE_RE.match(raw)
+        if not match:
+            continue
+        start_s = _parse_ass_time(match.group(1))
+        end_s = _parse_ass_time(match.group(2))
+        text = match.group(3).replace(r"\N", " ").replace(r"\n", " ").replace(r"\h", " ")
+        text = ASS_OVERRIDE_RE.sub("", text)
+        text = " ".join(text.split())
+        if text:
+            rows.append((start_s, end_s, text))
+    return rows
